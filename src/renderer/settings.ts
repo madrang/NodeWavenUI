@@ -81,6 +81,9 @@ export class SettingsView {
   private turnLimit: number | null = null;
   /** The cap of the workspace on the task sessions that run at the same time. Null means no cap. */
   private taskConcurrency: number | null = null;
+  /** The default ask limit of the workspace, for a task that sets none. Null means no limit, and
+   * zero turns asking off. */
+  private taskAskLimit: number | null = null;
   /** The default reasoning effort of the chats. Null means the endpoint default. */
   private thinkingDefault: ThinkingLevel | null = null;
 
@@ -467,12 +470,21 @@ export class SettingsView {
         list.append(this.buildKnownPathRow(rule, render));
       }
     };
+    input.addEventListener('input', () => input.setCustomValidity(''));
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      const path = input.value.trim().replace(/^\/+|\/+$/g, '');
-      if (path.length === 0 || path === '.') {
+      // A relative path names a path of the workspace. An absolute path names one outside it.
+      const path = input.value.trim().replace(/\\/g, '/').replace(/\/+$/g, '');
+      if (path.length === 0 || path === '.' || path === '/') {
         return;
       }
+      if (path.split('/').includes('..')) {
+        // A rule reaches through its name only, so a `..` segment would let it climb elsewhere.
+        input.setCustomValidity('A path segment ".." climbs out of its folder. Type the path you mean.');
+        input.reportValidity();
+        return;
+      }
+      input.setCustomValidity('');
       const name = nameInput.value.trim();
       const mode = PATH_RULE_MODES.includes(modeSelect.value as PathRuleMode) ? (modeSelect.value as PathRuleMode) : 'ask';
       // A second add of the same path changes its name and mode instead of stacking a duplicate.
@@ -1276,6 +1288,22 @@ export class SettingsView {
       this.store.saveTaskConcurrency(this.taskConcurrency).catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         log.settings.warning(`the task concurrency cap could not be saved: ${message}`);
+      });
+    });
+    try {
+      this.taskAskLimit = await this.store.loadTaskAskLimit();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.settings.warning(`the stored task ask limit could not be read, no limit applies: ${message}`);
+    }
+    const asksSelect = requireElement<HTMLSelectElement>('#task-asks-select');
+    // Zero is the choice that turns asking off, and only an unset limit reads as the empty option.
+    asksSelect.value = String(this.taskAskLimit ?? '');
+    asksSelect.addEventListener('change', () => {
+      this.taskAskLimit = asksSelect.value === '' ? null : Number(asksSelect.value);
+      this.store.saveTaskAskLimit(this.taskAskLimit).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log.settings.warning(`the task ask limit could not be saved: ${message}`);
       });
     });
     try {

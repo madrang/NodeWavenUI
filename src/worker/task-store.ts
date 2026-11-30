@@ -6,7 +6,10 @@
  * reach the store through the core contract.
  */
 
+import { resolve } from 'node:path';
 import type { CoreTaskUpdateInput } from '../shared/core-api.js';
+import { matchPathRule, type PathRule } from '../shared/permissions.js';
+import { isAbsolutePath } from '../shared/workspace.js';
 import {
   compareQueueOrder,
   readTaskPriority,
@@ -29,6 +32,7 @@ import {
   makeDirectory,
   readTextFile,
   removePath,
+  statPath,
   writeTextFile,
 } from './node-file-system.js';
 
@@ -39,11 +43,17 @@ export interface TaskCreateInput {
   readonly goal: string;
   readonly origin: 'user' | 'agent';
   readonly originChatId: number | null;
+  /** The session file of the origin chat, on agent origin. The engine re-links the runtime id
+   * through it after a restore. */
+  readonly originSessionFileId?: string | null;
   readonly parentTaskId: string | null;
   readonly blockedBy: readonly string[];
   readonly maxTokens?: number | null;
   readonly maxTurns?: number | null;
   readonly timeoutMs?: number | null;
+  /** The questions one running stretch of the task allows. Absent or null means the default of the
+   * workspace applies, and zero turns asking off for the task. */
+  readonly maxAsks?: number | null;
   /** How many times the session retries a failed round on the same connection. Null means the default of the engine. */
   readonly retries?: number | null;
   /** The connections the session tries in order when its own fails. Absent means the other accounts of the registry. */
@@ -56,6 +66,9 @@ export interface TaskCreateInput {
   readonly goals?: readonly string[];
   /** The group of the record. An empty string means none. */
   readonly category?: string;
+  /** The folder the session of the task works in: the path or the name of a known path, or an
+   * absolute path. The store resolves it. Absent or null means the workspace directory. */
+  readonly workPath?: string | null;
 }
 
 /** The editable fields of one record, the shape of the core contract. An absent field keeps its
@@ -66,6 +79,8 @@ export type TaskUpdateInput = CoreTaskUpdateInput;
 
 /** Owns the task records of the workspace. */
 export class TaskStore {
+  /** The absolute path of the workspace directory, the base of the workspace-relative known paths. */
+  private readonly workspacePath: string;
   private readonly root: string;
   /** The workspace `archive/` folder: the settled records the user put away live there. */
   private readonly archiveRoot: string;
@@ -73,13 +88,63 @@ export class TaskStore {
   private readonly archivedRecords = new Map<string, TaskRecord>();
   private readonly listeners = new Set<() => void>();
   private readonly settleListeners = new Set<(task: TaskRecord) => void>();
+  /** Reads the known paths of the workspace. Null until the core sets the reader, and a work path
+   * then names no known path. */
+  private pathRules: (() => Promise<readonly PathRule[]>) | null = null;
 
   /**
    * @param workspacePath The absolute path of the workspace directory, the parent of `tasks/`.
    */
   constructor(workspacePath: string) {
+    this.workspacePath = workspacePath;
     this.root = joinPath(workspacePath, 'tasks');
     this.archiveRoot = joinPath(workspacePath, 'archive');
+  }
+
+  /** Sets the reader of the known paths, which the work path of a task names by path or by name.
+   * The core calls it once the settings store of the workspace opens. */
+  setPathRulesReader(reader: () => Promise<readonly PathRule[]>): void {
+    this.pathRules = reader;
+  }
+
+  /**
+   * Reads the work path of one create or update call. The input names the path or the name of a
+   * known path, or an absolute path. A known path that denies every agent access refuses the work
+   * path, and so does a path under a denied folder. The folder must exist, so a typo fails here and
+   * not at the first command of the session. The job store resolves the work folder of a job
+   * through the same read at the create of the job.
+   *
+   * @param input The work path of the call. Absent, null, or empty means the workspace directory.
+   * @returns The absolute path, or null for the workspace directory.
+   * @throws Error when the input names a relative path that no known path carries, a known path in
+   * deny, or a folder that does not read.
+   */
+  async resolveWorkPath(input: string | null | undefined): Promise<string | null> {
+    if (!input) {
+      return null;
+    }
+    const rules = this.pathRules ? await this.pathRules() : [];
+    const rule = rules.find((candidate) => candidate.name === input || candidate.path === input) ?? null;
+    if (rule?.mode === 'deny') {
+      throw new Error(`The known path "${rule.path}" denies every agent access, so no task works there.`);
+    }
+    const base = rule ? (isAbsolutePath(rule.path) ? rule.path : resolve(this.workspacePath, rule.path)) : input;
+    if (!isAbsolutePath(base)) {
+      throw new Error(
+        `The work path "${input}" is relative and names no known path. Pass an absolute path, or the path or the name of a known path.`,
+      );
+    }
+    const path = resolve(base);
+    // The rule that covers the folder decides the access. A rule of a parent folder covers it, so
+    // an absolute path under a denied folder refuses the way the denied folder itself does.
+    const covering = matchPathRule(rules, path, this.workspacePath);
+    if (covering?.mode === 'deny') {
+      throw new Error(`The known path "${covering.path}" denies every agent access, so no task works there.`);
+    }
+    if (!(await statPath(path))?.directory) {
+      throw new Error(`The work path "${path}" is no folder the app reads.`);
+    }
+    return path;
   }
 
   /** Reads every stored record into memory, and every archived record. Call once at boot, before
@@ -165,6 +230,7 @@ export class TaskStore {
     record.tokensIn = 0;
     record.tokensOut = 0;
     record.turns = 0;
+    record.asks = 0;
     record.startedAt = null;
     record.question = null;
     record.blockedAt = null;
@@ -231,6 +297,7 @@ export class TaskStore {
       }
       blockedBy.push(blocker.id);
     }
+    const workPath = await this.resolveWorkPath(input.workPath);
     const record: TaskRecord = {
       id: crypto.randomUUID(),
       title: input.title,
@@ -238,6 +305,7 @@ export class TaskStore {
       goal: input.goal,
       origin: input.origin,
       originChatId: input.originChatId,
+      originSessionFileId: input.originSessionFileId ?? null,
       parentTaskId: parent?.id ?? null,
       blockedBy,
       status: 'draft',
@@ -250,9 +318,11 @@ export class TaskStore {
       maxTokens: input.maxTokens ?? null,
       maxTurns: input.maxTurns ?? null,
       timeoutMs: input.timeoutMs ?? null,
+      maxAsks: input.maxAsks ?? null,
       tokensIn: 0,
       tokensOut: 0,
       turns: 0,
+      asks: 0,
       startedAt: null,
       endCause: null,
       retries: input.retries ?? null,
@@ -261,6 +331,7 @@ export class TaskStore {
       plan: [...(input.plan ?? [])].map((text) => ({ text, state: 'pending' as const })),
       goals: [...(input.goals ?? [])].map((text) => ({ text, met: false, evidence: [] })),
       category: input.category ?? '',
+      workPath,
       question: null,
       blockedAt: null,
       createdAt: new Date().toISOString(),
@@ -584,6 +655,7 @@ export class TaskStore {
     record.status = 'blocked';
     record.question = question;
     record.blockedAt = new Date().toISOString();
+    record.asks += 1;
     await this.write(record);
     this.emit();
     this.notifySettled(record);
@@ -709,6 +781,39 @@ export class TaskStore {
   }
 
   /**
+   * Re-links the origin chat id of one record after a restore, or clears it when the session of the
+   * origin never came back. No status change.
+   *
+   * @param id The record id.
+   * @param chatId The runtime chat id of the restored origin chat, or null when its session file is gone.
+   */
+  async relinkOrigin(id: string, chatId: number | null): Promise<void> {
+    const record = this.records.get(id);
+    if (!record || record.originChatId === chatId) {
+      return;
+    }
+    record.originChatId = chatId;
+    await this.write(record);
+  }
+
+  /**
+   * Moves the wall-clock start of one running record past a wait that cost no work: its session
+   * waited on a permission card. A record that is not running, or a wait of nothing, changes
+   * nothing. The change tells no listener, like a round of a running record.
+   *
+   * @param id The record id.
+   * @param waitedMs The length of the wait, in milliseconds.
+   */
+  async skipClock(id: string, waitedMs: number): Promise<void> {
+    const record = this.records.get(id);
+    if (!record || record.status !== 'running' || !record.startedAt || waitedMs <= 0) {
+      return;
+    }
+    record.startedAt = new Date(Date.parse(record.startedAt) + waitedMs).toISOString();
+    await this.write(record);
+  }
+
+  /**
    * Updates the editable fields of one record. Every state accepts the edit: the fields carry
    * the brief and the goal, not the run state. An absent input field keeps its stored value. The
    * status input is the hand override of the user edit: it accepts every status, outside the
@@ -725,6 +830,8 @@ export class TaskStore {
     if (!record) {
       return null;
     }
+    // The work path resolves before any field changes, so a refused path leaves the record whole.
+    const workPath = Object.hasOwn(input, 'workPath') ? await this.resolveWorkPath(input.workPath) : record.workPath;
     const { title = record.title, description = record.description, goal = record.goal, status } = input;
     if (title.length === 0) {
       return null;
@@ -732,8 +839,10 @@ export class TaskStore {
     record.title = title;
     record.description = description;
     record.goal = goal;
-    // A cap the input names replaces the stored one, and null clears it.
-    for (const key of ['maxTokens', 'maxTurns', 'timeoutMs'] as const) {
+    record.workPath = workPath;
+    // A cap the input names replaces the stored one, and null clears it. An ask limit the input
+    // leaves out keeps the stored one, like the other caps.
+    for (const key of ['maxTokens', 'maxTurns', 'timeoutMs', 'maxAsks'] as const) {
       if (Object.hasOwn(input, key)) {
         record[key] = input[key] ?? null;
       }

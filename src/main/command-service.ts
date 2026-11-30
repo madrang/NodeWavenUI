@@ -8,7 +8,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 import { app } from 'electron';
 import { COMMAND_TOOL_DEFINITIONS } from '../shared/command-tool.js';
 import type { McpToolResult } from '../shared/window-tools.js';
@@ -43,6 +43,18 @@ const processes = new Map<number, BackgroundProcess>();
 
 /** The next background process id. */
 let nextProcessId = 1;
+
+/** The directory a `run` call starts in when it names none. The main process sets it when the
+ * worker of a workspace starts, and clears it when the worker stops. */
+let defaultDirectory: string | null = null;
+
+/** Sets the directory the command tools start in when a call names none.
+ *
+ * @param directory The absolute path of the open workspace folder, or null when none runs.
+ */
+export function setCommandDirectory(directory: string | null): void {
+  defaultDirectory = directory;
+}
 
 /** Kills every background process when the app quits, so none outlives its owner. */
 app.on('will-quit', () => {
@@ -109,12 +121,12 @@ function integerOption(args: Record<string, unknown>, name: string, fallback: nu
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback;
 }
 
-/** Resolves the working directory of one call: an absolute path as given, a relative one from the app root. */
-function resolveCwd(raw: string | undefined): string {
+/** Resolves the working directory of one call: an absolute path as given, a relative one from the base folder. */
+function resolveCwd(raw: string | undefined, base: string): string {
   if (!raw || raw.length === 0) {
-    return process.cwd();
+    return base;
   }
-  return raw.startsWith('/') ? raw : join(process.cwd(), raw);
+  return resolve(base, raw);
 }
 
 /** Runs one command in the foreground: captured output, exit code, and a timeout kill. */
@@ -222,12 +234,14 @@ async function readOutput(id: number, waitMs: number): Promise<string> {
   });
 }
 
-/** Builds the command tools both surfaces serve: the shared definitions with their handlers. */
+/** Builds the command tools both surfaces serve: the shared definitions with their handlers.
+ * A `run` call that names no cwd starts in the directory of the open workspace, or in the directory
+ * of the main process when no workspace runs. */
 export function createCommandTools(): McpToolDescriptor[] {
   const handlers: Record<string, (args: Record<string, unknown>, caller: Caller) => Promise<McpToolResult>> = {
     run: async (args, caller) => {
       const command = requireString(args, 'command');
-      const cwd = resolveCwd(typeof args['cwd'] === 'string' ? args['cwd'] : undefined);
+      const cwd = resolveCwd(typeof args['cwd'] === 'string' ? args['cwd'] : undefined, defaultDirectory ?? process.cwd());
       if (!existsSync(cwd)) {
         throw new Error(`The working directory ${cwd} does not exist.`);
       }

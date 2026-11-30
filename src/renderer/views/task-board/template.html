@@ -8,13 +8,39 @@
   <input class="task-create-goal" type="text" placeholder="${tasks.createGoalPlaceholder}">
   <textarea class="task-create-goals" placeholder="${tasks.createGoalsPlaceholder}"></textarea>
   <input class="task-create-category" type="text" placeholder="${tasks.createCategoryPlaceholder}">
+  <input class="task-create-workpath" type="text" list="task-known-paths" placeholder="${tasks.createWorkPathPlaceholder}" title="${tasks.workPathTitle}" autocomplete="off" spellcheck="false">
+  <datalist id="task-known-paths"></datalist>
   <div class="task-create-caps">
     <input class="task-create-tokens" type="number" min="1" step="1" placeholder="${tasks.createTokensPlaceholder}">
     <input class="task-create-turns" type="number" min="1" step="1" placeholder="${tasks.createTurnsPlaceholder}">
     <input class="task-create-timeout" type="number" min="1" step="1" placeholder="${tasks.createTimeoutPlaceholder}">
+    <input class="task-create-asks" type="number" min="0" step="1" placeholder="${tasks.createAsksPlaceholder}" title="${tasks.editAsksPlaceholder}">
     <select class="task-create-priority" title="${tasks.createPriorityTitle}"></select>
   </div>
-  <button type="submit" class="task-board-button primary">${tasks.createSubmit}</button>
+  <div class="task-create-caps task-create-schedule">
+    <select class="task-create-schedule-kind" title="${tasks.createScheduleTitle}">
+      <option value="none">${tasks.scheduleNone}</option>
+      <option value="delay">${tasks.scheduleDelay}</option>
+      <option value="once">${tasks.scheduleOnce}</option>
+      <option value="interval">${tasks.scheduleInterval}</option>
+      <option value="daily">${tasks.scheduleDaily}</option>
+    </select>
+    <input class="task-create-schedule-delay" type="number" min="1" step="1" placeholder="${tasks.scheduleDelayPlaceholder}" hidden>
+    <input class="task-create-schedule-at" type="datetime-local" hidden>
+    <input class="task-create-schedule-every" type="number" min="1" step="1" placeholder="${tasks.scheduleEveryPlaceholder}" hidden>
+    <select class="task-create-schedule-unit" hidden>
+      <option value="minute">${tasks.scheduleUnitMinute}</option>
+      <option value="hour">${tasks.scheduleUnitHour}</option>
+      <option value="day">${tasks.scheduleUnitDay}</option>
+      <option value="week">${tasks.scheduleUnitWeek}</option>
+    </select>
+    <input class="task-create-schedule-time" type="time" hidden>
+    <span class="task-create-schedule-days"></span>
+  </div>
+  <div class="task-create-submits">
+    <button type="submit" class="task-board-button primary">${tasks.createSubmit}</button>
+    <button type="button" class="task-board-button task-create-job" hidden>${tasks.createJobSubmit}</button>
+  </div>
 </form>
 <div class="task-board-filter">
   <select class="task-category-filter" title="${tasks.categoryFilterTitle}"></select>

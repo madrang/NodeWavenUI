@@ -14,6 +14,7 @@ import { log } from './logger.js';
 import type { Logger } from '../shared/logging.js';
 import { EventLevels } from '../shared/logging.js';
 import { pushWorkspace, workspaceContents } from './workspace-link.js';
+import { setCommandDirectory } from './command-service.js';
 import { serveWorkerCall } from './tool-runner.js';
 import {
   CORE_REQUEST_CHANNELS,
@@ -153,11 +154,14 @@ export function startWorkspaceWorker(start: WorkerStart): void {
     }
   });
   log.worker.informative(`worker core forked from ${WORKER_MODULE}, sending the start message`);
+  // The command tools of the main process start a call in the folder of the workspace whose core runs.
+  setCommandDirectory(start.directoryPath);
   send({ kind: 'start', start });
 }
 
 /** Stops the worker of the open workspace. A repeated call changes nothing. */
 export function stopWorkspaceWorker(): void {
+  setCommandDirectory(null);
   const current = worker;
   worker = null;
   rejectPending(new Error('The worker core stopped.'));

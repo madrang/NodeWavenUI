@@ -128,6 +128,17 @@ describe('the rule layer', () => {
     // A tool rule matches no file target.
     expect(matchingRule('agent', 'read', fileTarget, [rule()])).to.equal(null);
   });
+
+  it('matches a file path prefix at a separator and a command rule as the whole line', () => {
+    const fileRule = rule({ id: 'file-rule', resource: 'file', pathPrefix: '/a/readme' });
+    expect(decidePermission('agent', 'read', { kind: 'file', path: '/a/readme' }, [fileRule])).to.equal('allow');
+    expect(decidePermission('agent', 'read', { kind: 'file', path: '/a/readme/part' }, [fileRule])).to.equal('allow');
+    expect(decidePermission('agent', 'read', { kind: 'file', path: '/a/readme.secret' }, [fileRule])).to.equal('ask');
+    const commandRule = rule({ id: 'command-rule', resource: 'command', pathPrefix: 'npm test' });
+    expect(decidePermission('agent', 'run', { kind: 'command', command: 'npm test' }, [commandRule])).to.equal('allow');
+    expect(decidePermission('agent', 'run', { kind: 'command', command: 'npm test; rm -rf ~' }, [commandRule])).to.equal('ask');
+    expect(decidePermission('agent', 'run', { kind: 'command', command: 'npm test --watch' }, [commandRule])).to.equal('ask');
+  });
 });
 
 describe('the agent tool rule matcher', () => {

@@ -19,7 +19,7 @@ The `read` tool dispatches on the URI scheme. The scheme names the provider, per
 
 ## file:
 
-`file:///absolute/path` reads one file. A path inside the workspace follows the Known paths rules: an unregistered path asks one card on first read, and a deny rule refuses it. A path outside the workspace asks one card on every read.
+`file:///absolute/path` reads one file under the known paths rules, the way the `files` tool reads. A path follows the rule of the longest known path that covers it, wherever it sits: a rule may be absolute, so a folder outside the workspace is a known path too. A path without a rule asks one card on every read, and a deny rule refuses it. A symlink reads as its target, and a `..` segment never carries a path out of the folder its name starts with. The workspace config files refuse until a rule opens them.
 
 ## storage:
 

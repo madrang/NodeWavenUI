@@ -25,6 +25,7 @@ import type { NotificationHub } from './notification-hub.js';
 import type { PermissionGate } from './permission-gate.js';
 import { PatchStore } from './patch-store.js';
 import { TaskStore } from './task-store.js';
+import { JobStore } from './job-store.js';
 import { openTaskBoardView } from './views/task-board/view.js';
 import { openEditorView } from './editor-view.js';
 import { openPatchReviewView } from './patch-review.js';
@@ -117,6 +118,8 @@ export class MainApp implements McpSessionSink {
   private patchStore: PatchStore | null = null;
   /** The dispatchable task records of the workspace. */
   private taskStore: TaskStore | null = null;
+  /** The scheduled jobs of the workspace. */
+  private jobStore: JobStore | null = null;
   /** The images that ride along with the next message, from paste or drop. */
   private pendingImages: ChatImage[] = [];
   /** True while the chat view sits at the latest message, so new content keeps it in view. */
@@ -249,6 +252,8 @@ export class MainApp implements McpSessionSink {
     await this.patchStore.load();
     this.taskStore = new TaskStore();
     await this.taskStore.load();
+    this.jobStore = new JobStore();
+    await this.jobStore.load();
     // The record changes redraw the tabs and the task card of the active chat. The queue pump runs in the engine.
     this.taskStore.subscribe(() => {
       this.renderTabs();
@@ -268,6 +273,7 @@ export class MainApp implements McpSessionSink {
         void openPatchReviewView(this.patchStore!, id, separateTab);
       },
       taskStore: this.taskStore,
+      jobStore: this.jobStore,
       openTaskBoard: (id) => {
         this.openTaskBoard(id ?? undefined);
       },
@@ -573,7 +579,7 @@ export class MainApp implements McpSessionSink {
       card.addEventListener('permission-resolve', (event: Event) => {
         const detail = (event as CustomEvent<PermissionResolveDetail>).detail;
         this.rail?.noteResolution(detail.id, detail.approve);
-        void gate.resolveRequest(detail.id, detail.approve, detail.remember);
+        void gate.resolveRequest(detail.id, detail.approve, detail.remember, detail.scope);
       });
       this.permissionRequests.append(card);
     }
@@ -788,11 +794,16 @@ export class MainApp implements McpSessionSink {
   /** Opens the task board in the center workspace. A focus id opens that record in its edit form. */
   private openTaskBoard(focusId?: string): void {
     const store = this.taskStore;
-    if (!store) {
+    const jobs = this.jobStore;
+    if (!store || !jobs) {
       return;
     }
     void openTaskBoardView({
       store,
+      jobs,
+      knownPaths: () => this.settingsView.pathRules,
+      pendingRequests: () => this.permissionGate?.pendingRequests() ?? [],
+      subscribePermissions: (listener) => this.permissionGate?.subscribe(listener) ?? ((): void => {}),
       dispatch: (id, mode, sessionFileId) => {
         // A refusal of the dispatch reaches the log. The board holds no status line.
         this.fire(`the dispatch of task ${id}`, this.chats.dispatch(id, mode, sessionFileId));

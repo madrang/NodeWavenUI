@@ -4,17 +4,33 @@
  * notification center, or a settings page all reuse the same card.
  *
  * Usage: set the `request` property, listen for the `permission-resolve` event
- * with `{ id, approve, remember }` in the detail, and forward it to `PermissionGate.resolveRequest`.
+ * with `{ id, approve, remember, scope }` in the detail, and forward it to `PermissionGate.resolveRequest`.
  */
 
 import type { PermissionRequestInfo } from './permission-gate.js';
+import type { PermissionRememberScope } from '../shared/core-api.js';
+import { isChatAgentSource } from '../shared/permissions.js';
 import { parseShellCommand } from '../shared/shell-command.js';
 
 /** The resolve detail of the permission-request element. */
 export interface PermissionResolveDetail {
   readonly id: number;
   readonly approve: boolean;
+  /** True for a choice the core remembers, in the workspace or in the chat. */
   readonly remember: boolean;
+  readonly scope: PermissionRememberScope;
+}
+
+/** The choice of one card: the request only, or remembered for the workspace or for the chat. */
+type RememberChoice = 'once' | PermissionRememberScope;
+
+/** Reads what a remembered workspace choice of one request covers: the command line of a run, the
+ * path of a read, or the tool. */
+function subjectOf(info: PermissionRequestInfo): string {
+  if (info.command) {
+    return 'command';
+  }
+  return info.action === 'read' ? 'path' : 'tool';
 }
 
 /** One pending permission request card. */
@@ -34,14 +50,14 @@ export class PermissionRequestElement extends HTMLElement {
     this.render();
   }
 
-  private dispatchResolve(approve: boolean, remember: boolean): void {
+  private dispatchResolve(approve: boolean, scope: RememberChoice): void {
     const info = this.info;
     if (!info) {
       return;
     }
     this.dispatchEvent(
       new CustomEvent<PermissionResolveDetail>('permission-resolve', {
-        detail: { id: info.id, approve, remember },
+        detail: { id: info.id, approve, remember: scope !== 'once', scope: scope === 'once' ? 'workspace' : scope },
       }),
     );
   }
@@ -103,21 +119,36 @@ export class PermissionRequestElement extends HTMLElement {
     detail.textContent = info.detail;
     const remember = document.createElement('label');
     remember.className = 'permission-request-remember';
-    const rememberBox = document.createElement('input');
-    rememberBox.type = 'checkbox';
-    remember.append(rememberBox, document.createTextNode(' Always apply this choice'));
+    // The choice of the card: the request only, a rule for what the card shows, or the memory of
+    // the chat. A call that no chat sent has no chat to remember for.
+    const scope = document.createElement('select');
+    scope.className = 'permission-request-scope';
+    scope.title = 'Once answers this request only. Always stores a rule for this command, this path, or this tool. The chat choice covers the same call inside this chat only, and it dies with the chat.';
+    const choices: readonly (readonly [RememberChoice, string])[] = [
+      ['once', 'Once'],
+      ['workspace', `Always: this ${subjectOf(info)}`],
+      ...(isChatAgentSource(info.source) ? [['chat', `Always in this chat: this ${subjectOf(info)}`] as const] : []),
+    ];
+    for (const [value, label] of choices) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      scope.append(option);
+    }
+    remember.append(scope);
+    const choice = (): RememberChoice => (scope.value === 'workspace' || scope.value === 'chat' ? scope.value : 'once');
     const approve = document.createElement('button');
     approve.type = 'button';
     approve.className = 'primary';
     approve.textContent = 'Approve';
     approve.addEventListener('click', () => {
-      this.dispatchResolve(true, rememberBox.checked);
+      this.dispatchResolve(true, choice());
     });
     const deny = document.createElement('button');
     deny.type = 'button';
     deny.textContent = 'Deny';
     deny.addEventListener('click', () => {
-      this.dispatchResolve(false, rememberBox.checked);
+      this.dispatchResolve(false, choice());
     });
     const actions = document.createElement('div');
     actions.className = 'permission-request-actions';

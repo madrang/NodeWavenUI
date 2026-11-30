@@ -3,15 +3,22 @@
  * move, a completion waits for the review, a return re-opens the work, a reopen returns a settle
  * to draft, a blockedBy list holds a queued task until its blocker reaches done, a blocker that
  * fails, cancels, or leaves cancels its queued children, the status override of an edit settles or
- * revives a record outside the table, and the records persist across a reload.
+ * revives a record outside the table, the records persist across a reload, and the work path of a
+ * record resolves through the known paths or as an absolute folder.
  */
 
 import { expect } from 'chai';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskStore, type TaskCreateInput } from '../../dist/worker/task-store.js';
-import { readTaskRecord, taskBudgetState, taskCanTransition, type TaskRecord } from '../../dist/shared/tasks.js';
+import {
+  readTaskRecord,
+  taskAskLimit,
+  taskBudgetState,
+  taskCanTransition,
+  type TaskRecord,
+} from '../../dist/shared/tasks.js';
 
 /** One store over a fresh temp workspace. */
 function freshStore(): { store: TaskStore; root: string } {
@@ -752,4 +759,141 @@ describe('the task store', () => {
     await reloaded.load();
     expect(reloaded.get(task.id)).to.equal(null);
   });
+
+  it('reads the work path of a create: a known path by name or by path, or an absolute folder', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'nvwork-'));
+    try {
+      // A known path may hang under the workspace: its folder must exist like any other.
+      mkdirSync(join(root, 'docs'));
+      store.setPathRulesReader(async () => [
+        { path: 'docs', name: 'Docs', mode: 'allow' },
+        { path: project, name: 'Other project', mode: 'ask-write' },
+      ]);
+      const byName = (await store.create({ ...draftLike('By name'), workPath: 'Other project' }))!;
+      const byPath = (await store.create({ ...draftLike('By path'), workPath: project }))!;
+      const relativeRule = (await store.create({ ...draftLike('Relative rule'), workPath: 'Docs' }))!;
+      const absolute = (await store.create({ ...draftLike('Absolute'), workPath: root }))!;
+      const none = (await store.create(draftLike('None')))!;
+      expect(byName.workPath).to.equal(project);
+      expect(byPath.workPath).to.equal(project);
+      expect(relativeRule.workPath).to.equal(join(root, 'docs'));
+      expect(absolute.workPath).to.equal(root);
+      expect(none.workPath).to.equal(null);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a work path a task cannot work in, and keeps the record whole on an update', async () => {
+    store.setPathRulesReader(async () => [{ path: 'vault', name: 'Vault', mode: 'deny' }]);
+    const denied = await refusal(() => store.create({ ...draftLike('Denied'), workPath: 'Vault' }));
+    const relative = await refusal(() => store.create({ ...draftLike('Relative'), workPath: 'nowhere/known' }));
+    const missing = await refusal(() => store.create({ ...draftLike('Missing'), workPath: join(root, 'no-such-folder') }));
+    expect(denied).to.contain('denies every agent access');
+    expect(relative).to.contain('names no known path');
+    expect(missing).to.contain('is no folder the app reads');
+    // An absolute path under a denied folder refuses the way the folder does.
+    const under = await refusal(() => store.create({ ...draftLike('Under'), workPath: join(root, 'vault', 'sub') }));
+    expect(under).to.contain('denies every agent access');
+    expect(store.list()).to.deep.equal([]);
+    const task = (await store.create({ ...draftLike('Kept'), workPath: root }))!;
+    const refused = await refusal(() => store.update(task.id, { title: 'Changed', workPath: 'Vault' }));
+    expect(refused).to.contain('denies every agent access');
+    expect(store.get(task.id)).to.deep.include({ title: 'Kept', workPath: root });
+    // An empty update returns the task to the workspace folder.
+    await store.update(task.id, { workPath: '' });
+    expect(store.get(task.id)?.workPath).to.equal(null);
+  });
+
+  it('reads a record of an earlier shape as working in the workspace folder', () => {
+    const stored = { id: 'a', title: 'Earlier shape', origin: 'user', blockedBy: [], status: 'draft', createdAt: 'now' };
+    expect(readTaskRecord(stored)?.workPath).to.equal(null);
+    expect(readTaskRecord({ ...stored, workPath: '/home/user/project' })?.workPath).to.equal('/home/user/project');
+    expect(readTaskRecord({ ...stored, workPath: '' })?.workPath).to.equal(null);
+    expect(readTaskRecord({ ...stored, workPath: 5 })).to.equal(null);
+    expect(readTaskRecord(stored)?.originSessionFileId).to.equal(null);
+    expect(readTaskRecord({ ...stored, originSessionFileId: 'session-4' })?.originSessionFileId).to.equal('session-4');
+    // An earlier record inherits the ask limit of the workspace and asked nothing. Zero is a limit
+    // of its own, and a damaged one reads as no limit.
+    expect(readTaskRecord(stored)).to.deep.include({ maxAsks: null, asks: 0 });
+    expect(readTaskRecord({ ...stored, maxAsks: 0 })?.maxAsks).to.equal(0);
+    expect(readTaskRecord({ ...stored, maxAsks: -1 })?.maxAsks).to.equal(null);
+    expect(readTaskRecord({ ...stored, maxAsks: 2.5 })?.maxAsks).to.equal(null);
+    const record = readTaskRecord(stored)!;
+    expect(taskAskLimit(record, 3)).to.equal(3);
+    expect(taskAskLimit(record, null)).to.equal(null);
+    expect(taskAskLimit({ ...record, maxAsks: 0 }, 3)).to.equal(0);
+    expect(taskAskLimit({ ...record, maxAsks: 2 }, 3)).to.equal(2);
+  });
+
+  it('keeps the session file of the origin chat, and re-links or clears the runtime id', async () => {
+    const task = (await store.create({
+      ...draftLike('Agent task'),
+      origin: 'agent',
+      originChatId: 4,
+      originSessionFileId: 'session-4',
+    }))!;
+    expect(task).to.deep.include({ origin: 'agent', originChatId: 4, originSessionFileId: 'session-4' });
+    await store.relinkOrigin(task.id, 9);
+    expect(store.get(task.id)?.originChatId).to.equal(9);
+    await store.relinkOrigin(task.id, null);
+    expect(store.get(task.id)?.originChatId).to.equal(null);
+    // The session file stays, and a reload reads both fields.
+    const reloaded = new TaskStore(root);
+    await reloaded.load();
+    expect(reloaded.get(task.id)).to.deep.include({ originChatId: null, originSessionFileId: 'session-4' });
+    // A record of the user origin carries no origin session.
+    expect((await store.create(draftLike('User task')))?.originSessionFileId).to.equal(null);
+  });
+
+  it('moves the start of a running record past a wait that cost no work', async () => {
+    const task = (await store.create(draftLike('Held')))!;
+    await store.dispatch(task.id, 'new-session', null);
+    const running = (await store.bindSession(task.id, 3, 'session-3'))!;
+    const before = Date.parse(running.startedAt ?? '');
+    await store.skipClock(task.id, 5000);
+    expect(Date.parse(store.get(task.id)?.startedAt ?? '')).to.equal(before + 5000);
+    // A wait of nothing changes nothing.
+    await store.skipClock(task.id, 0);
+    expect(Date.parse(store.get(task.id)?.startedAt ?? '')).to.equal(before + 5000);
+    // A record that is not running changes nothing.
+    const pending = (await store.create(draftLike('Draft')))!;
+    await store.skipClock(pending.id, 5000);
+    expect(store.get(pending.id)?.startedAt).to.equal(null);
+  });
+
+  it('keeps the ask limit of a record: zero, a number, or the default of the workspace', async () => {
+    const off = (await store.create({ ...draftLike('Off'), maxAsks: 0 }))!;
+    const limited = (await store.create({ ...draftLike('Limited'), maxAsks: 3 }))!;
+    const inherited = (await store.create(draftLike('Inherited')))!;
+    expect(off).to.deep.include({ maxAsks: 0, asks: 0 });
+    expect(limited.maxAsks).to.equal(3);
+    expect(inherited.maxAsks).to.equal(null);
+    // An update that leaves the limit out keeps it. One that names it replaces it, and null returns
+    // the record to the default of the workspace.
+    await store.update(limited.id, { description: 'Changed.' });
+    expect(store.get(limited.id)?.maxAsks).to.equal(3);
+    await store.update(limited.id, { maxAsks: 1 });
+    expect(store.get(limited.id)?.maxAsks).to.equal(1);
+    await store.update(limited.id, { maxAsks: null });
+    expect(store.get(limited.id)?.maxAsks).to.equal(null);
+    await store.update(inherited.id, { maxAsks: 0 });
+    expect(store.get(inherited.id)?.maxAsks).to.equal(0);
+    // A reload reads the same limits.
+    const reloaded = new TaskStore(root);
+    await reloaded.load();
+    expect(reloaded.get(off.id)?.maxAsks).to.equal(0);
+    expect(reloaded.get(inherited.id)?.maxAsks).to.equal(0);
+    expect(reloaded.get(limited.id)?.maxAsks).to.equal(null);
+  });
 });
+
+/** Reads the message of the error one call throws, or a marker when it passes. */
+async function refusal(call: () => Promise<unknown>): Promise<string> {
+  try {
+    await call();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return '(no error)';
+}

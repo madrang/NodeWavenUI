@@ -6,7 +6,7 @@
  */
 
 import { renderMarkdown } from './text/render.js';
-import { translateMessage } from './locale/index.js';
+import { currentLanguage, translateMessage } from './locale/index.js';
 import { buildTaskAskCard } from './chat-cards/render.js';
 import {
   TASK_MIN_TOKEN_CAP,
@@ -16,15 +16,28 @@ import {
   TASK_STATUSES,
   taskEvidenceLabel,
   taskIsLive,
+  taskWaitsOnCard,
   type TaskDispatchMode,
   type TaskRecord,
   type TaskStatus,
 } from '../shared/tasks.js';
+import type { JobRecord, JobSchedule } from '../shared/jobs.js';
+import type { JobStore } from './job-store.js';
 import type { TaskStore } from './task-store.js';
+import type { PathRule } from '../shared/permissions.js';
 
 /** The deps the board needs beside the store. */
 export interface TaskBoardDeps {
   readonly store: TaskStore;
+  /** The job store of the page. The create form schedules a job through it. */
+  readonly jobs: JobStore;
+  /** Reads the known paths of the workspace. The work folder field of the forms offers them by name. */
+  readonly knownPaths: () => readonly PathRule[];
+  /** Lists the queued permission requests. A card whose session waits shows that it waits. */
+  readonly pendingRequests: () => readonly { readonly source: string | null }[];
+  /** Tells the board that a permission request was queued or resolved. Answers the end of the
+   * subscription. Absent when the page holds no permission gate. */
+  readonly subscribePermissions?: (listener: () => void) => () => void;
   /** Dispatches one task, through the same path the tasks tool takes: the record joins the queue,
    * then its session starts. A refusal reaches the log of the app. */
   readonly dispatch: (id: string, mode: TaskDispatchMode, sessionFileId: string | null) => void;
@@ -69,6 +82,15 @@ export interface BoardDraft {
   priority: string;
   goals: string;
   category: string;
+  workPath: string;
+  /** True when the user typed in the work folder field. A save resolves the folder then, and keeps
+   * the stored one otherwise, so a folder that disappeared blocks no other edit. */
+  workPathTouched: boolean;
+  /** The text of the ask limit field. An empty field takes the default of the workspace. */
+  maxAsks: string;
+  /** True when the user typed in the ask limit field. A save writes the limit then, and keeps the
+   * stored one otherwise. */
+  maxAsksTouched: boolean;
   status: TaskStatus | null;
 }
 
@@ -99,12 +121,87 @@ export function readCapInput(value: string): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
 }
 
+/** Reads the ask limit field of the board: a whole number from zero up, where zero turns asking
+ * off, or null for an empty or invalid field. An empty field takes the default of the workspace. */
+export function readAskInput(value: string): number | null {
+  const trimmed = value.trim();
+  const parsed = Number(trimmed);
+  return trimmed.length > 0 && Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 /** Reads one multi-line field of the board as a list: one item per line, and the empty lines drop out. */
 export function readLines(value: string): string[] {
   return value
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+}
+
+/** The locale of each language of the app, for the weekday names. */
+const WEEKDAY_LOCALES: Readonly<Record<string, string>> = { en: 'en', fr: 'fr' };
+
+/** Reads the name of one weekday, in the language of the app. The numbering follows `Date.getDay()`. */
+export function weekdayName(day: number): string {
+  // The fourth of January 2026 is a Sunday.
+  return new Date(2026, 0, 4 + day).toLocaleDateString(WEEKDAY_LOCALES[currentLanguage()] ?? 'en', { weekday: 'short' });
+}
+
+/** Reads one instant as a clock time: the hour and the minute, with the date when asked. */
+function clockOf(instant: string, withDate = false): string {
+  const date = new Date(instant);
+  return withDate ?
+    date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) :
+    date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+/** Reads the label of one schedule, the way the rail and the board name it. */
+export function jobScheduleLabel(schedule: JobSchedule): string {
+  if (schedule.kind === 'once') {
+    return translateMessage('tasks', 'jobOnceAt', { time: clockOf(schedule.at, true) });
+  }
+  if (schedule.kind === 'interval') {
+    // The dictionary carries one label per unit and per number: `jobEveryMinute` and `jobEveryMinutes`.
+    const unit = schedule.unit.charAt(0).toUpperCase() + schedule.unit.slice(1);
+    return translateMessage('tasks', `jobEvery${schedule.every === 1 ? unit : `${unit}s`}`, { every: String(schedule.every) });
+  }
+  if (schedule.weekdays.length === 0) {
+    return translateMessage('tasks', 'jobDailyAt', { time: schedule.time });
+  }
+  return translateMessage('tasks', 'jobAtDays', { time: schedule.time, days: schedule.weekdays.map(weekdayName).join(', ') });
+}
+
+/** Reads the record of the latest fire of one job that created one. Null when no fire did, or when
+ * the record left the store. */
+export function jobLatestRecord(job: JobRecord, store: TaskStore): TaskRecord | null {
+  const last = [...job.runs].reverse().find((run) => run.taskId);
+  return last?.taskId ? store.get(last.taskId) : null;
+}
+
+/** The id of the pick list of the work folder fields, shared by the create form and the edit forms. */
+export const KNOWN_PATH_LIST_ID = 'task-known-paths';
+
+/** Fills the pick list of the work folder fields with the known paths: each one by its name, or by
+ * its path without a name. A denied path stays out, because no task works there. */
+export function fillKnownPathList(list: HTMLDataListElement, rules: readonly PathRule[]): void {
+  list.replaceChildren();
+  for (const rule of rules) {
+    if (rule.mode === 'deny') {
+      continue;
+    }
+    const option = document.createElement('option');
+    option.value = rule.name || rule.path;
+    if (rule.name) {
+      option.label = rule.path;
+    }
+    list.append(option);
+  }
+}
+
+/** Reads the label of one work folder for a card: the name of the known path that names it, else
+ * the name of the folder. */
+export function workPathLabel(workPath: string, rules: readonly PathRule[]): string {
+  const known = rules.find((rule) => rule.name && (workPath === rule.path || workPath.endsWith(`/${rule.path}`)));
+  return known?.name ?? workPath.slice(workPath.lastIndexOf('/') + 1);
 }
 
 /** The categories of the live records and of the archived ones, in order, each once. */
@@ -228,6 +325,10 @@ function draftOf(task: TaskRecord, edit: BoardEditState): BoardDraft {
     priority: String(task.priority),
     goals: task.goals.map((goal) => goal.text).join('\n'),
     category: task.category,
+    workPath: task.workPath ?? '',
+    workPathTouched: false,
+    maxAsks: typeof task.maxAsks !== 'number' ? '' : String(task.maxAsks),
+    maxAsksTouched: false,
     status: null,
   };
   edit.drafts.set(task.id, draft);
@@ -341,6 +442,8 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
   const maxTokens = numberInput(draft.maxTokens, translateMessage('tasks', 'editTokensPlaceholder'), TASK_MIN_TOKEN_CAP);
   const maxTurns = numberInput(draft.maxTurns, translateMessage('tasks', 'editTurnsPlaceholder'), TASK_MIN_TURN_CAP);
   const timeoutMin = numberInput(draft.timeoutMin, translateMessage('tasks', 'editTimeoutPlaceholder'));
+  // The ask limit takes zero, the value that turns asking off.
+  const maxAsks = numberInput(draft.maxAsks, translateMessage('tasks', 'editAsksPlaceholder'), 0);
   const priority = prioritySelect(Number(draft.priority));
   const goals = document.createElement('textarea');
   goals.value = draft.goals;
@@ -349,6 +452,16 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
   category.type = 'text';
   category.value = draft.category;
   category.placeholder = translateMessage('tasks', 'editCategoryPlaceholder');
+  // The work folder takes the name or the path of a known path, or an absolute path. An empty
+  // field returns the task to the workspace folder.
+  const workPath = document.createElement('input');
+  workPath.type = 'text';
+  workPath.value = draft.workPath;
+  workPath.placeholder = translateMessage('tasks', 'editWorkPathPlaceholder');
+  workPath.title = translateMessage('tasks', 'workPathTitle');
+  workPath.setAttribute('list', KNOWN_PATH_LIST_ID);
+  workPath.autocomplete = 'off';
+  workPath.spellcheck = false;
   for (
     const [input, key] of [
       [title, 'title'],
@@ -357,9 +470,11 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
       [maxTokens, 'maxTokens'],
       [maxTurns, 'maxTurns'],
       [timeoutMin, 'timeoutMin'],
+      [maxAsks, 'maxAsks'],
       [priority, 'priority'],
       [goals, 'goals'],
       [category, 'category'],
+      [workPath, 'workPath'],
     ] as const
   ) {
     input.addEventListener('input', () => {
@@ -368,6 +483,13 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
   }
   timeoutMin.addEventListener('input', () => {
     draft.timeoutTouched = true;
+  });
+  maxAsks.addEventListener('input', () => {
+    draft.maxAsksTouched = true;
+  });
+  workPath.addEventListener('input', () => {
+    draft.workPathTouched = true;
+    workPath.setCustomValidity('');
   });
   const save = button(translateMessage('tasks', 'save'), () => undefined, { primary: true });
   save.type = 'submit';
@@ -379,18 +501,30 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
       // A cap follows its field: a number sets it, and an empty field clears it. The time field
       // shows whole minutes, so a field the user did not touch keeps the stored limit whole.
       const minutes = readCapInput(timeoutMin.value);
-      await edit.store.update(task.id, {
-        title: title.value.trim() || task.title,
-        description: description.value.trim(),
-        goal: goal.value.trim(),
-        ...(draft.status && draft.status !== task.status ? { status: draft.status } : {}),
-        maxTokens: readCapInput(maxTokens.value),
-        maxTurns: readCapInput(maxTurns.value),
-        ...(draft.timeoutTouched ? { timeoutMs: minutes ? minutes * 60_000 : null } : {}),
-        priority: Number(priority.value),
-        goals: readLines(goals.value),
-        category: category.value.trim(),
-      });
+      try {
+        await edit.store.update(task.id, {
+          title: title.value.trim() || task.title,
+          description: description.value.trim(),
+          goal: goal.value.trim(),
+          ...(draft.status && draft.status !== task.status ? { status: draft.status } : {}),
+          maxTokens: readCapInput(maxTokens.value),
+          maxTurns: readCapInput(maxTurns.value),
+          ...(draft.timeoutTouched ? { timeoutMs: minutes ? minutes * 60_000 : null } : {}),
+          // An untouched ask field keeps the stored limit, and an emptied one returns the task to the default of the workspace.
+          ...(draft.maxAsksTouched ? { maxAsks: readAskInput(maxAsks.value) } : {}),
+          priority: Number(priority.value),
+          goals: readLines(goals.value),
+          category: category.value.trim(),
+          // An untouched field keeps the stored folder. An emptied one returns the task to the workspace directory.
+          ...(draft.workPathTouched ? { workPath: workPath.value.trim() } : {}),
+        });
+      } catch (error) {
+        // The core refuses a work folder it cannot read or that denies every access. The field
+        // shows the reason, and the form stays open.
+        workPath.setCustomValidity(error instanceof Error ? error.message : String(error));
+        workPath.reportValidity();
+        return;
+      }
       edit.drafts.delete(task.id);
       edit.editingId = null;
       edit.requestRender();
@@ -406,7 +540,20 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
       edit.requestRender();
     }),
   );
-  form.append(title, description, goal, goals, category, maxTokens, maxTurns, timeoutMin, priority, controls);
+  form.append(
+    title,
+    description,
+    goal,
+    goals,
+    category,
+    workPath,
+    maxTokens,
+    maxTurns,
+    timeoutMin,
+    maxAsks,
+    priority,
+    controls,
+  );
   return form;
 }
 
@@ -427,6 +574,18 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
     category.textContent = task.category;
     head.append(category);
   }
+  // The work folder names where the session of the task does its work. The tip of the label shows
+  // the whole path.
+  if (task.workPath) {
+    const workPath = document.createElement('span');
+    workPath.className = 'task-board-workpath';
+    workPath.textContent = workPathLabel(task.workPath, deps.knownPaths());
+    workPath.title = task.workPath;
+    head.append(workPath);
+  }
+  // A session that waits on a permission card spends nothing. The card names the wait, and the
+  // Open session action of the card reaches the chat that answers it.
+  const waits = taskWaitsOnCard(task, deps.pendingRequests());
   if (edit.editingId === task.id) {
     head.append(buildStatusChoice(task, edit));
   } else {
@@ -443,6 +602,12 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
     head.append(priority);
   }
   card.append(head);
+  if (waits) {
+    const line = document.createElement('p');
+    line.className = 'task-board-note';
+    line.textContent = translateMessage('tasks', 'waitsOnCard');
+    card.append(line);
+  }
   if (edit.editingId === task.id) {
     card.append(buildEditForm(task, edit));
     return card;
@@ -500,6 +665,14 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
       minutes: task.timeoutMs ? minutesOf(task.timeoutMs) : '–',
     });
     card.append(caps);
+  }
+  // An ask limit of the record shows with the asks of its stretch. A record that takes the default
+  // of the workspace shows no line. Zero is a limit of its own, the one that turns asking off.
+  if (typeof task.maxAsks === 'number') {
+    const asks = document.createElement('p');
+    asks.className = 'task-board-caps';
+    asks.textContent = translateMessage('tasks', 'askLimitLine', { limit: String(task.maxAsks), asks: String(task.asks) });
+    card.append(asks);
   }
   if (task.turns > 0) {
     const spend = document.createElement('p');

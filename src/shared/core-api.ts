@@ -16,6 +16,12 @@ import {
   type TaskStatus,
   type TaskTemplate,
 } from './tasks.js';
+import {
+  readJobScheduleInput,
+  type JobCreateInput,
+  type JobRecord,
+  type JobScheduleInput,
+} from './jobs.js';
 import { readSystemPromptIds } from './system-prompts.js';
 
 /** One request a surface sends to the core. The id ties the reply to the request. */
@@ -111,6 +117,10 @@ export const CORE_REQUEST_CHANNELS = [
   'task.relink',
   'task.update',
   'task.remove',
+  'job.list',
+  'job.create',
+  'job.setEnabled',
+  'job.remove',
 ] as const;
 
 /** One request channel of the contract. */
@@ -125,6 +135,7 @@ export const CORE_EVENT_CHANNELS = [
   'patch.notice',
   'task.event',
   'task.settle',
+  'job.event',
 ] as const;
 
 /** One event channel of the contract. */
@@ -285,12 +296,18 @@ export function readPermissionRulePayload(value: unknown): PermissionRule | null
   return isPermissionRule(value) ? value : null;
 }
 
+/** Where a remembered choice of one permission ask lives. `workspace` stores a rule. `chat` keeps
+ * the choice in memory for the chat whose call asked, and the choice dies with the chat. */
+export type PermissionRememberScope = 'workspace' | 'chat';
+
 /** The resolve answer of one pending permission ask. */
 export interface CorePermissionResolve {
   readonly id: number;
   readonly approve: boolean;
-  /** True persists a rule beside resolving the ask. */
+  /** True remembers the choice beside resolving the ask. */
   readonly remember: boolean;
+  /** Where the remembered choice lives. Absent reads as the workspace. */
+  readonly scope?: PermissionRememberScope;
 }
 
 /** One chat entry as it crosses the core, the wire shape of the persisted entry. */
@@ -329,6 +346,9 @@ export interface CoreChatSession {
   readonly contextTokens?: number;
   readonly outputTokens?: number;
   readonly systemPrompt?: CoreSystemPrompt;
+  /** The environment block the chat froze when its session started, after the bound prompt. It stays
+   * for the life of the chat. */
+  readonly systemEnvironment?: string;
   readonly thinkingLevel?: CoreThinkingLevel;
 }
 
@@ -544,6 +564,9 @@ export interface CoreTaskCreateInput {
   readonly maxTokens?: number | null;
   readonly maxTurns?: number | null;
   readonly timeoutMs?: number | null;
+  /** The questions one running stretch of the task allows. Absent or null means the default of the
+   * workspace applies, and zero turns asking off for the task. */
+  readonly maxAsks?: number | null;
   /** How many times the session retries a failed round on the same connection. */
   readonly retries?: number | null;
   /** The connections the session tries in order when its own fails. */
@@ -554,6 +577,10 @@ export interface CoreTaskCreateInput {
   readonly plan?: readonly string[];
   /** The checklist of the record: the goals a proof must meet. */
   readonly goals?: readonly string[];
+  /** The folder the session of the task works in: the path or the name of a known path, or an
+   * absolute path. The store resolves it before the record holds it. Absent means the workspace
+   * directory. */
+  readonly workPath?: string | null;
 }
 
 /** The editable fields of one task record. The status is the hand override of the user edit: it
@@ -567,11 +594,16 @@ export interface CoreTaskUpdateInput {
   readonly maxTokens?: number | null;
   readonly maxTurns?: number | null;
   readonly timeoutMs?: number | null;
+  /** The questions one running stretch of the task allows, as the create takes it. */
+  readonly maxAsks?: number | null;
   readonly priority?: number;
   /** The checklist of the record. A goal whose text stays the same keeps its proof. */
   readonly goals?: readonly string[];
   /** The group of the record. An empty string clears it. */
   readonly category?: string;
+  /** The folder the session of the task works in, as the create takes it. Absent keeps the stored
+   * value, and an empty string clears it to the workspace directory. */
+  readonly workPath?: string;
 }
 
 /** The full task state of the core: every dispatchable record, the archived records, and the task
@@ -581,6 +613,11 @@ export interface CoreTaskState {
   readonly records: readonly TaskRecord[];
   readonly archived?: readonly TaskRecord[];
   readonly templates?: readonly TaskTemplate[];
+}
+
+/** The full job state of the core: every scheduled job, with the history of its fires. */
+export interface CoreJobState {
+  readonly jobs: readonly JobRecord[];
 }
 
 /**
@@ -621,11 +658,13 @@ export function readPermissionResolvePayload(value: unknown): CorePermissionReso
     typeof value.id !== 'number' ||
     !Number.isInteger(value.id) ||
     typeof value.approve !== 'boolean' ||
-    typeof value.remember !== 'boolean'
+    typeof value.remember !== 'boolean' ||
+    // A scope the payload carries must name one of the two. An absent scope reads as the workspace.
+    (typeof value.scope === 'string' ? value.scope !== 'workspace' && value.scope !== 'chat' : Object.hasOwn(value, 'scope'))
   ) {
     return null;
   }
-  return { id: value.id, approve: value.approve, remember: value.remember };
+  return { id: value.id, approve: value.approve, remember: value.remember, scope: value.scope === 'chat' ? 'chat' : 'workspace' };
 }
 
 /**
@@ -1015,6 +1054,12 @@ function readTaskCap(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
 }
 
+/** Reads the ask limit of a task payload: a whole number from zero up, or null. Zero is a limit of
+ * its own, the one that turns asking off for the record, so the reader keeps it. */
+function readTaskAskCap(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
 /** Reads the fallback chain of a task payload: the connections that name a provider and a model, in
  * order. Null when the payload holds no list. */
 function readTaskConnections(value: unknown): TaskConnection[] | null {
@@ -1042,12 +1087,22 @@ function readTaskPlan(value: unknown): string[] {
 
 /** The caps one task update payload names. A cap the payload leaves out stays out of the result, so
  * the store keeps its stored value. */
-function readTaskCaps(input: Record<string, unknown>): Pick<CoreTaskUpdateInput, 'maxTokens' | 'maxTurns' | 'timeoutMs'> {
-  const caps: { maxTokens?: number | null; maxTurns?: number | null; timeoutMs?: number | null } = {};
+function readTaskCaps(
+  input: Record<string, unknown>,
+): Pick<CoreTaskUpdateInput, 'maxTokens' | 'maxTurns' | 'timeoutMs' | 'maxAsks'> {
+  const caps: {
+    maxTokens?: number | null;
+    maxTurns?: number | null;
+    timeoutMs?: number | null;
+    maxAsks?: number | null;
+  } = {};
   for (const key of ['maxTokens', 'maxTurns', 'timeoutMs'] as const) {
     if (Object.hasOwn(input, key)) {
       caps[key] = readTaskCap(input[key]);
     }
+  }
+  if (Object.hasOwn(input, 'maxAsks')) {
+    caps.maxAsks = readTaskAskCap(input.maxAsks);
   }
   return caps;
 }
@@ -1083,12 +1138,14 @@ export function readTaskCreatePayload(value: unknown): CoreTaskCreateInput | nul
     maxTokens: readTaskCap(value.maxTokens),
     maxTurns: readTaskCap(value.maxTurns),
     timeoutMs: readTaskCap(value.timeoutMs),
+    maxAsks: readTaskAskCap(value.maxAsks),
     retries: typeof value.retries === 'number' && Number.isFinite(value.retries) && value.retries >= 0 ? Math.floor(value.retries) : null,
     fallbacks: readTaskConnections(value.fallbacks) ?? [],
     priority: readTaskPriority(value.priority),
     plan: readTaskPlan(value.plan),
     goals: readTaskPlan(value.goals),
     category: typeof value.category === 'string' ? value.category : '',
+    workPath: typeof value.workPath === 'string' && value.workPath ? value.workPath : null,
   };
 }
 
@@ -1214,6 +1271,8 @@ export function readTaskUpdatePayload(
     ...(typeof priority === 'number' ? { priority } : {}),
     ...(goals ? { goals } : {}),
     ...(typeof input.category === 'string' ? { category: input.category } : {}),
+    // An empty work path clears it to the workspace directory, so the reader passes text only.
+    ...(typeof input.workPath === 'string' ? { workPath: input.workPath } : {}),
     ...readTaskCaps(input),
   };
   return { id: value.id, input: changes };
@@ -1243,6 +1302,50 @@ export function readTaskStringIdPayload(value: unknown): { readonly id: string }
     return null;
   }
   return { id: value.id };
+}
+
+/**
+ * Reads the input of one `job.create` payload.
+ *
+ * @param input The `input` field of the payload. It can have any type.
+ * @returns The create input, or null on an invalid shape.
+ */
+export function readJobCreatePayload(input: unknown): JobCreateInput | null {
+  if (!isRecord(input)) {
+    return null;
+  }
+  const schedule: JobScheduleInput | null = readJobScheduleInput(input.schedule);
+  if (typeof input.title !== 'string' || input.title.trim().length === 0 || !schedule) {
+    return null;
+  }
+  return {
+    title: input.title.trim(),
+    description: typeof input.description === 'string' ? input.description : '',
+    goal: typeof input.goal === 'string' ? input.goal : '',
+    schedule,
+    maxTokens: readTaskCap(input.maxTokens),
+    maxTurns: readTaskCap(input.maxTurns),
+    timeoutMs: readTaskCap(input.timeoutMs),
+    maxAsks: readTaskAskCap(input.maxAsks),
+    priority: readTaskPriority(input.priority),
+    plan: readTaskPlan(input.plan),
+    goals: readTaskPlan(input.goals),
+    category: typeof input.category === 'string' ? input.category : '',
+    workPath: typeof input.workPath === 'string' && input.workPath.trim().length > 0 ? input.workPath : null,
+  };
+}
+
+/**
+ * Reads one `job.setEnabled` payload: the id of one job and the flag to set.
+ *
+ * @param value The payload of the request. It can have any type.
+ * @returns The id and the flag, or null on an invalid shape.
+ */
+export function readJobEnabledPayload(value: unknown): { readonly id: string; readonly enabled: boolean } | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.enabled !== 'boolean') {
+    return null;
+  }
+  return { id: value.id, enabled: value.enabled };
 }
 
 /** The list answers of the core: typed aliases over the shared record shapes. */

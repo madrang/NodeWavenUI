@@ -40,33 +40,72 @@ export const WORKSPACE_SETTINGS_FILE = '.nodewavenui-settings.json';
 /** The folder that holds the remote control certificate of a workspace. */
 export const WORKSPACE_REMOTE_FOLDER = '.nodewavenui-remote';
 
-/** Normalizes one path to comparable segments: split on separators, empty and dot segments out. */
-function workspacePathSegments(path: string): readonly string[] {
-  return path.split('/').filter((segment) => segment.length > 0 && segment !== '.');
+/** A drive segment of a Windows path, which sits where a POSIX path keeps its root. */
+const DRIVE_SEGMENT = /^[A-Za-z]:$/;
+
+/** True when one path is absolute: a leading separator, or a drive letter with a separator as Windows writes it. */
+export function isAbsolutePath(path: string): boolean {
+  return /^[\\/]/.test(path) || /^[A-Za-z]:[\\/]/.test(path);
+}
+
+/** True when one path has the shape Windows writes: a drive letter with a separator, or the share
+ * of a network root. Only such a path writes its separator as a backslash. In every other path a
+ * backslash is a byte of a name, as on POSIX. */
+function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
+}
+
+/**
+ * Normalizes one path to comparable segments. The slash splits every path, and the backslash splits
+ * a path of the Windows shape as well. Empty and dot segments drop, and a `..` folds into the
+ * segment before it. A drive segment stays, and a `..` above the drive or above the root drops.
+ * The function reads the text only: a symlink keeps its spelling.
+ *
+ * @param path The path to normalize.
+ * @returns The segments, without the root or the drive.
+ */
+export function workspacePathSegments(path: string): readonly string[] {
+  const segments: string[] = [];
+  for (const segment of path.split(isWindowsPath(path) ? /[\\/]/ : '/')) {
+    if (segment.length === 0 || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      const last = segments[segments.length - 1];
+      if (last && !DRIVE_SEGMENT.test(last)) {
+        segments.pop();
+      }
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments;
 }
 
 /**
  * True when one absolute path is a config file of the workspace: the marker, the settings file,
  * or anything under the remote certificate folder. These paths deny the agent by default, and
- * only an explicit path rule opens them.
+ * only an explicit path rule opens them. The paths compare as normalized segments, so a `..` or
+ * a backslash segment never hides a config file under another folder.
  *
  * @param absolutePath The absolute path to test.
  * @param workspaceRoot The absolute path of the workspace directory.
  * @returns True when the path carries workspace configuration.
  */
 export function isWorkspaceConfigPath(absolutePath: string, workspaceRoot: string): boolean {
-  const root = workspaceRoot.replace(/[\\/]+$/, '');
-  if (absolutePath !== root && !absolutePath.startsWith(`${root}/`)) {
+  if (!isAbsolutePath(absolutePath)) {
     return false;
   }
-  const segments = workspacePathSegments(absolutePath === root ? '' : absolutePath.slice(root.length + 1));
-  if (segments.length === 0) {
+  const root = workspacePathSegments(workspaceRoot);
+  const segments = workspacePathSegments(absolutePath);
+  if (segments.length <= root.length || !root.every((segment, index) => segment === segments[index])) {
     return false;
   }
-  if (segments[0] === WORKSPACE_MARKER_FILE || segments[0] === WORKSPACE_SETTINGS_FILE) {
-    return segments.length === 1;
+  const first = segments[root.length];
+  if (first === WORKSPACE_MARKER_FILE || first === WORKSPACE_SETTINGS_FILE) {
+    return segments.length === root.length + 1;
   }
-  return segments[0] === WORKSPACE_REMOTE_FOLDER;
+  return first === WORKSPACE_REMOTE_FOLDER;
 }
 
 /**

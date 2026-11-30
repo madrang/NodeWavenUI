@@ -6,6 +6,8 @@
  * Keep this file free of platform dependencies, so that every module can import it.
  */
 
+import { chatIdOfAgentSource } from './permissions.js';
+
 /** The statuses of one task record, in life order. `blocked` means the session waits for the answer
  * of the operator to a question, `exhausted` means a token or turn budget ran out, and `timeout`
  * means the wall-clock cap passed. */
@@ -121,6 +123,16 @@ export function taskOpenGoals(task: TaskRecord): readonly TaskGoal[] {
   return task.goals.filter((goal) => !goal.met);
 }
 
+/** True while the session of one running task waits on a permission card: one pending request
+ * carries the source of the chat of the session. */
+export function taskWaitsOnCard(task: TaskRecord, requests: readonly { readonly source: string | null }[]): boolean {
+  return (
+    task.status === 'running' &&
+    task.sessionChatId !== null &&
+    requests.some((request) => chatIdOfAgentSource(request.source) === task.sessionChatId)
+  );
+}
+
 /** Checks that a value is a list of strings. */
 export function isTextList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -198,8 +210,13 @@ export interface TaskRecord {
   goal: string;
   /** Who created the record: the user, or the agent of one chat. */
   readonly origin: 'user' | 'agent';
-  /** The chat whose agent created the record, on agent origin. Null on user origin. */
-  readonly originChatId: number | null;
+  /** The runtime chat id of the origin chat, on agent origin. It changes when a restore re-links
+   * it through the session file. Null on user origin. */
+  originChatId: number | null;
+  /** The session file of the chat whose agent created the record, on agent origin. It survives a
+   * restore, where the runtime chat id does not. Null on user origin and on a record of an earlier
+   * shape. */
+  readonly originSessionFileId: string | null;
   /** The task this record was spawned from, when an agent created it as a child. Null at the top. */
   readonly parentTaskId: string | null;
   /** The task ids that must reach done before this task may run. */
@@ -224,12 +241,17 @@ export interface TaskRecord {
   maxTurns: number | null;
   /** The wall-clock cap of one running stretch, in milliseconds. Null means no cap. */
   timeoutMs: number | null;
+  /** The questions one running stretch of the task allows. Null means the default of the workspace
+   * applies, zero turns asking off for the task, and a number above zero is the limit. */
+  maxAsks: number | null;
   /** The prompt tokens the session of the task spent over its rounds. */
   tokensIn: number;
   /** The completion tokens the session of the task spent over its rounds. */
   tokensOut: number;
   /** The provider rounds the session of the task ran. */
   turns: number;
+  /** The questions the session asked in the current running stretch. A limit counts against them. */
+  asks: number;
   /** When the current running stretch of the task started. Null before the first bind. */
   startedAt: string | null;
   /** Who or what ended the record. Null while it lives and on a review. */
@@ -251,6 +273,9 @@ export interface TaskRecord {
   /** The group the record belongs to. An empty string means none. A create from a template takes
    * the category of the template. */
   category: string;
+  /** The absolute path of the folder the session agent of the task works in: a relative path of
+   * the tools joins it, and a run call starts there. Null means the workspace directory. */
+  workPath: string | null;
   /** The open question of a blocked record: what the session asks the operator. Null otherwise. */
   question: string | null;
   /** When the record moved to blocked, so the wall-clock cap skips the wait for the answer. Null
@@ -381,6 +406,71 @@ function readCap(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
 }
 
+/** Reads one stored ask limit: a whole number from zero up, or null. Zero is a limit of its own,
+ * the one that turns asking off for the record. */
+function readAskCap(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Reads the ask limit that binds one record: the limit of the record, else the default of the
+ * workspace. Zero turns asking off. Null means no limit binds.
+ *
+ * @param task The record.
+ * @param workspaceDefault The default limit of the workspace, or null when the workspace sets none.
+ * @returns The limit of one running stretch, or null when no limit binds.
+ */
+export function taskAskLimit(task: TaskRecord, workspaceDefault: number | null): number | null {
+  // A record that sets no limit of its own inherits the default, and a limit of zero turns asking off.
+  return typeof task.maxAsks !== 'number' ? workspaceDefault : task.maxAsks;
+}
+
+/**
+ * Reads the record actions the tasks tool offers to one chat, in a stable order. Every chat reads
+ * and waits. The session that runs the record and its origin chat send into it, and they hold the
+ * steering actions of its state. The session alone writes the plan and settles the work.
+ *
+ * @param task The record.
+ * @param chatId The runtime chat id of the caller, or null when no chat asks.
+ * @returns The action names.
+ */
+export function taskActionsFor(task: TaskRecord, chatId: number | null): readonly string[] {
+  const session = chatId !== null && task.sessionChatId === chatId;
+  const origin = chatId !== null && task.originChatId === chatId;
+  const owns = session || origin;
+  const live = taskIsLive(task.status);
+  const actions: string[] = ['read', 'wait'];
+  if (task.status === 'draft') {
+    actions.push('dispatch');
+  }
+  if (owns) {
+    actions.push('send');
+  }
+  if (owns && live) {
+    actions.push('cancel');
+  }
+  if (owns && !live) {
+    actions.push('reopen');
+  }
+  if (owns && (task.status === 'failed' || task.status === 'exhausted' || task.status === 'timeout')) {
+    actions.push('retry');
+  }
+  if (session && live) {
+    actions.push('plan');
+  }
+  if (owns) {
+    actions.push('goals');
+  }
+  if (session && task.status === 'running') {
+    actions.push('prove', 'ask', 'complete', 'fail');
+  }
+  return actions;
+}
+
+/** The provider rounds a session runs on a task before the engine reminds it of a stale plan, and
+ * between two reminders while the plan stays the same. */
+export const TASK_PLAN_REMINDER_ROUNDS = 10;
+
 /** Reads one stored spend count: a whole number from zero up. A missing or damaged count reads as zero. */
 function readCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
@@ -477,6 +567,7 @@ export function readTaskRecord(value: unknown): TaskRecord | null {
     (candidate.goal && typeof candidate.goal !== 'string') ||
     (candidate.origin !== 'user' && candidate.origin !== 'agent') ||
     (candidate.originChatId && typeof candidate.originChatId !== 'number') ||
+    (candidate.originSessionFileId && typeof candidate.originSessionFileId !== 'string') ||
     (candidate.parentTaskId && typeof candidate.parentTaskId !== 'string') ||
     !isStringArray(candidate.blockedBy) || !isTaskStatus(candidate.status) ||
     (candidate.dispatchMode && !isTaskDispatchMode(candidate.dispatchMode)) ||
@@ -492,9 +583,11 @@ export function readTaskRecord(value: unknown): TaskRecord | null {
     (candidate.maxTokens && typeof candidate.maxTokens !== 'number') ||
     (candidate.maxTurns && typeof candidate.maxTurns !== 'number') ||
     (candidate.timeoutMs && typeof candidate.timeoutMs !== 'number') ||
+    (candidate.maxAsks && typeof candidate.maxAsks !== 'number') ||
     (candidate.tokensIn && typeof candidate.tokensIn !== 'number') ||
     (candidate.tokensOut && typeof candidate.tokensOut !== 'number') ||
     (candidate.turns && typeof candidate.turns !== 'number') ||
+    (candidate.asks && typeof candidate.asks !== 'number') ||
     (candidate.startedAt && typeof candidate.startedAt !== 'string') ||
     (candidate.fallbacks && !isTaskConnectionList(candidate.fallbacks)) ||
     (candidate.priority && typeof candidate.priority !== 'number') ||
@@ -502,7 +595,8 @@ export function readTaskRecord(value: unknown): TaskRecord | null {
     (candidate.goals && !isTaskGoalList(candidate.goals)) ||
     (candidate.question && typeof candidate.question !== 'string') ||
     (candidate.blockedAt && typeof candidate.blockedAt !== 'string') ||
-    (candidate.category && typeof candidate.category !== 'string')
+    (candidate.category && typeof candidate.category !== 'string') ||
+    (candidate.workPath && typeof candidate.workPath !== 'string')
   ) {
     return null;
   }
@@ -514,6 +608,7 @@ export function readTaskRecord(value: unknown): TaskRecord | null {
     goal: typeof candidate.goal === 'string' ? candidate.goal : '',
     origin: candidate.origin,
     originChatId: typeof candidate.originChatId === 'number' ? candidate.originChatId : null,
+    originSessionFileId: typeof candidate.originSessionFileId === 'string' ? candidate.originSessionFileId : null,
     parentTaskId: typeof candidate.parentTaskId === 'string' ? candidate.parentTaskId : null,
     blockedBy: candidate.blockedBy,
     status: candidate.status,
@@ -526,9 +621,11 @@ export function readTaskRecord(value: unknown): TaskRecord | null {
     maxTokens: readCap(candidate.maxTokens),
     maxTurns: readCap(candidate.maxTurns),
     timeoutMs: readCap(candidate.timeoutMs),
+    maxAsks: readAskCap(candidate.maxAsks),
     tokensIn: readCount(candidate.tokensIn),
     tokensOut: readCount(candidate.tokensOut),
     turns: readCount(candidate.turns),
+    asks: readCount(candidate.asks),
     startedAt: typeof candidate.startedAt === 'string' ? candidate.startedAt : null,
     endCause: isTaskEndCause(candidate.endCause) ? candidate.endCause : null,
     retries: readRetries(candidate.retries),
@@ -537,6 +634,8 @@ export function readTaskRecord(value: unknown): TaskRecord | null {
     plan: isTaskPlan(candidate.plan) ? candidate.plan : [],
     goals: isTaskGoalList(candidate.goals) ? candidate.goals.map(readGoal) : [],
     category: typeof candidate.category === 'string' ? candidate.category : '',
+    // A record of an earlier shape holds no work path: it reads as the workspace directory.
+    workPath: typeof candidate.workPath === 'string' && candidate.workPath.length > 0 ? candidate.workPath : null,
     question: typeof candidate.question === 'string' ? candidate.question : null,
     blockedAt: typeof candidate.blockedAt === 'string' ? candidate.blockedAt : null,
     createdAt: candidate.createdAt,

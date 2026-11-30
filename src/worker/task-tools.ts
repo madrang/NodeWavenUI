@@ -14,10 +14,13 @@ import {
   TASK_PRIORITY_DEFAULT,
   TASK_PRIORITY_MAX,
   TASK_STATUSES,
+  taskActionsFor,
+  taskAskLimit,
   taskEvidenceLabel,
   taskOpenGoals,
   taskPlanLines,
   taskSettlesWaiter,
+  taskWaitsOnCard,
   type TaskConnection,
   type TaskDispatchMode,
   type TaskEvidence,
@@ -63,6 +66,15 @@ export interface TaskToolDeps {
   readonly readEntries: (task: TaskRecord) => string | null;
   /** The chat id whose turn runs the tool, for the origin records and the guards. */
   readonly chatId: number;
+  /** The session file id of that chat, the origin identity that survives a restore. */
+  readonly sessionFileId: string | null;
+  /** Lists the queued permission requests. Absent on a tool set that holds no queue. The read
+   * action names a task whose session waits on a card. */
+  readonly pendingRequests?: () => readonly { readonly source: string | null }[];
+  /** Reads the default ask limit of the workspace, for a record that sets none of its own. Null
+   * means the workspace sets no limit. Absent on a tool set that holds no workspace, which reads
+   * as no limit. */
+  readonly workspaceAskLimit?: () => Promise<number | null>;
   /** The permission check the dispatch action asks through. */
   readonly check: TaskToolCheck;
   /** Reads whether an allow rule preauthorizes the tasks tool, so the dispatch asks no card. */
@@ -255,7 +267,7 @@ function taskLine(task: TaskRecord): string {
 }
 
 /** Renders one record whole, for the read action and the settle answers of the wait. */
-function taskDetail(task: TaskRecord): string {
+function taskDetail(deps: TaskToolDeps, task: TaskRecord): string {
   const rows = [
     `id: ${shortId(task.id)} (${task.id})`,
     `title: ${task.title}`,
@@ -265,18 +277,28 @@ function taskDetail(task: TaskRecord): string {
     `blockedBy: ${task.blockedBy.length > 0 ? task.blockedBy.map(shortId).join(', ') : 'none'}`,
     `priority: ${task.priority}`,
     `session: ${task.sessionFileId ?? 'none'}`,
+    `work path: ${task.workPath ?? 'the workspace folder'}`,
     `caps: ${task.maxTokens ? `${task.maxTokens} tokens` : 'no token cap'}, ${
       task.maxTurns ? `${task.maxTurns} rounds` : 'no round cap'
     }, ${task.timeoutMs ? `${Math.round(task.timeoutMs / 1000)} s` : 'no time limit'}`,
     `spend: ${task.tokensIn + task.tokensOut} tokens (${task.tokensIn} in, ${task.tokensOut} out), ${task.turns} ${
       task.turns === 1 ? 'round' : 'rounds'
     }${task.startedAt ? `, started ${task.startedAt}` : ''}`,
+    `asks: ${task.asks}${
+      typeof task.maxAsks !== 'number' ? ' (the default of the workspace applies)' : ` of ${task.maxAsks}`
+    } this stretch`,
+    `actions (this chat): ${taskActionsFor(task, deps.chatId).join(', ')}`,
   ];
   if (task.endCause) {
     rows.push(`cause: ${task.endCause}`);
   }
   if (task.question) {
     rows.push(`question: ${task.question}`);
+  }
+  if (taskWaitsOnCard(task, deps.pendingRequests?.() ?? [])) {
+    rows.push(
+      'waits: the session waits on a permission card. The operator answers it in the chat of the session, on the board, or on the phone.',
+    );
   }
   if (task.description) {
     rows.push(`description: ${task.description}`);
@@ -355,17 +377,21 @@ async function runCreate(deps: TaskToolDeps, args: Record<string, unknown>): Pro
     goal: optionalString(args, 'goal') ?? template?.goal ?? '',
     origin: 'agent',
     originChatId: deps.chatId,
+    originSessionFileId: deps.sessionFileId,
     parentTaskId: optionalString(args, 'parentTaskId'),
     blockedBy: optionalStringList(args, 'blockedBy') ?? [],
     maxTokens: budgetCap(args, 'maxTokens'),
     maxTurns: budgetCap(args, 'maxTurns'),
     timeoutMs: optionalCap(args, 'timeLimitMs'),
+    // The ask limit keeps zero, the limit that turns asking off.
+    maxAsks: optionalCount(args, 'maxAsks'),
     retries: optionalCount(args, 'retries'),
     fallbacks: optionalConnections(args, 'fallbacks'),
     priority,
     plan: optionalStringList(args, 'plan') ?? template?.plan ?? [],
     goals: optionalStringList(args, 'goals') ?? template?.goals ?? [],
     category: optionalString(args, 'category') ?? template?.category ?? '',
+    workPath: optionalString(args, 'workPath'),
   });
   if (!record) {
     const parent = optionalString(args, 'parentTaskId');
@@ -375,7 +401,8 @@ async function runCreate(deps: TaskToolDeps, args: Record<string, unknown>): Pro
     const blocked = optionalStringList(args, 'blockedBy') ?? [];
     throw new Error(`The blockedBy list names a task that does not exist: ${blocked.join(', ')}.`);
   }
-  return { text: `Task ${record.id} created as a draft: ${record.title}. The user dispatches it from the task board, or you dispatch it with action dispatch.` };
+  const work = record.workPath ? ` It works in ${record.workPath}.` : '';
+  return { text: `Task ${record.id} created as a draft: ${record.title}.${work} The user dispatches it from the task board, or you dispatch it with action dispatch.` };
 }
 
 /** Runs the dispatch action. An allow rule on the tasks tool preauthorizes it. The record resolves
@@ -499,7 +526,7 @@ function runRead(deps: TaskToolDeps, args: Record<string, unknown>): AgentToolOu
     }
     return { text: transcript };
   }
-  return { text: taskDetail(record) };
+  return { text: taskDetail(deps, record) };
 }
 
 /** Runs the send action. The session chat and the origin chat may steer the task. */
@@ -521,6 +548,24 @@ async function runAsk(deps: TaskToolDeps, args: Record<string, unknown>): Promis
   const record = recordOf(deps, id);
   if (record.sessionChatId !== deps.chatId) {
     throw new Error(`Only the session that runs task ${id} may ask its operator. Wait for it with action wait instead.`);
+  }
+  // The limit that binds is the limit of the record, else the default of the workspace. A limit
+  // of zero turns asking off. A session that spent its limit proceeds on its own judgment: the
+  // task runs on and nothing blocks.
+  const limit = taskAskLimit(record, (await deps.workspaceAskLimit?.()) ?? null);
+  if (limit === 0) {
+    return {
+      text:
+        `Asks are off for task ${id}, so this ask changed nothing and the task still runs. ` +
+        'Proceed on your own judgment, or fail the task with action fail and the reason.',
+    };
+  }
+  if (limit && record.asks >= limit) {
+    return {
+      text:
+        `Task ${id} spent its ${limit} ${limit === 1 ? 'ask' : 'asks'} of this running stretch, so this ask changed nothing and the task still runs. ` +
+        'Proceed on your own judgment, or fail the task with action fail and the reason.',
+    };
   }
   const updated = await deps.store.block(record.id, question);
   if (!updated) {
@@ -598,7 +643,7 @@ async function runWait(deps: TaskToolDeps, args: Record<string, unknown>): Promi
         };
       }
       if (taskSettlesWaiter(record.status)) {
-        return { text: `Task ${id} settled.\n${taskDetail(record)}` };
+        return { text: `Task ${id} settled.\n${taskDetail(deps, record)}` };
       }
       const remaining = timeoutMs - (Date.now() - started);
       if (remaining <= 0) {
@@ -678,7 +723,7 @@ export function createTasksTool(deps: TaskToolDeps): AgentTool {
   return {
     name: 'tasks',
     description:
-      'Manages the tasks of the workspace. Action name titles the work of this chat: it renames the tab, groups the patch events, and feeds the commit title. The other actions serve the dispatchable task records: create starts a draft (title, description, goal, parentTaskId, blockedBy, the caps maxTokens, maxTurns, timeLimitMs, and the plan), dispatch binds one to a chat session, list and read inspect them (list narrows by status or parentTaskId, and read answers the record or the transcript of the session), send steers a task session, plan replaces the steps of the plan of the task the session runs (only the session agent), goals replaces the checklist of a task (its session or its origin chat), prove meets one goal of the checklist with a proof list that the engine verifies (only the session agent), ask puts a question to the operator and blocks the task until the answer arrives (only the session agent), templates lists the task templates of the workspace, complete and fail settle the work of the session agent (only the session agent), wait blocks until review or a terminal state, cancel stops a task of this chat, and reopen returns one settled task of this chat to a draft that the user approves and dispatches again. retry returns one failed task of this chat and the children it failed to the queue, on a new session or on the session the call names. A task leaves the queue only when every blockedBy task reached done. A budget that runs low or a time limit that passes wraps the session up: it keeps the write-back tools only, and the task then ends as exhausted or timeout unless the agent settles it.',
+      'Manages the tasks of the workspace. Action name titles the work of this chat: it renames the tab, groups the patch events, and feeds the commit title. The other actions serve the dispatchable task records: create starts a draft (title, description, goal, workPath, maxAsks, parentTaskId, blockedBy, the caps maxTokens, maxTurns, timeLimitMs, and the plan), dispatch binds one to a chat session, list and read inspect them (list narrows by status or parentTaskId, and read answers the record or the transcript of the session), send steers a task session, plan replaces the steps of the plan of the task the session runs (only the session agent), goals replaces the checklist of a task (its session or its origin chat), prove meets one goal of the checklist with a proof list that the engine verifies (only the session agent), ask puts a question to the operator and blocks the task until the answer arrives (only the session agent; a limit of the record or of the workspace counts the asks of the running stretch, and a spent limit refuses the ask), templates lists the task templates of the workspace, complete and fail settle the work of the session agent (only the session agent), wait blocks until review or a terminal state, cancel stops a task of this chat, and reopen returns one settled task of this chat to a draft that the user approves and dispatches again. retry returns one failed task of this chat and the children it failed to the queue, on a new session or on the session the call names. A task leaves the queue only when every blockedBy task reached done. A budget that runs low or a time limit that passes wraps the session up: it keeps the write-back tools only, and the task then ends as exhausted or timeout unless the agent settles it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -757,6 +802,11 @@ export function createTasksTool(deps: TaskToolDeps): AgentTool {
           type: 'integer',
           description: 'The wall-clock cap of one running stretch, in milliseconds. Absent means no cap. Action create only.',
         },
+        maxAsks: {
+          type: 'integer',
+          description:
+            'The questions one running stretch of the task allows. Absent means the default of the workspace applies, which is no limit when the workspace sets none. 0 turns asking off for the task. Action create only.',
+        },
         retries: {
           type: 'integer',
           description:
@@ -812,7 +862,7 @@ export function createTasksTool(deps: TaskToolDeps): AgentTool {
         question: {
           type: 'string',
           description:
-            'The question of the session for the operator. The task waits (blocked) until the operator answers. Action ask only.',
+            'The question of the session for the operator: one focused question that a sentence answers, with what the session tried. A last resort for a decision that belongs to the operator. The task waits (blocked) until the operator answers. Action ask only.',
         },
         template: {
           type: 'string',
@@ -822,6 +872,11 @@ export function createTasksTool(deps: TaskToolDeps): AgentTool {
         category: {
           type: 'string',
           description: 'The group of the task, the name of a category. An empty string means none. Action create only.',
+        },
+        workPath: {
+          type: 'string',
+          description:
+            'The folder the session of the task works in: the path or the name of a known path, or an absolute path. A relative path of the tools joins it, and a run call starts there. Absent means the workspace folder. Action create only.',
         },
         mode: { type: 'string', enum: ['new-session', 'session'], description: 'How the dispatch or the retry binds the session. Actions dispatch and retry.' },
         sessionFileId: { type: 'string', description: 'The chat session file that takes the task. Session mode only.' },

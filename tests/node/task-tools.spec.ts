@@ -5,12 +5,13 @@
  */
 
 import { expect } from 'chai';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskStore, type TaskCreateInput } from '../../dist/worker/task-store.js';
 import { TaskTemplateStore } from '../../dist/worker/task-templates.js';
 import { createTasksTool, type TaskToolDeps } from '../../dist/worker/task-tools.js';
+import type { TaskRecord } from '../../dist/shared/tasks.js';
 
 /** One draft of the specs: a record of the agent of chat 7, with no brief and no goal. */
 function draft(title: string, parentTaskId: string | null = null): TaskCreateInput {
@@ -46,6 +47,7 @@ describe('the tasks tool', () => {
       verifyEvidence: (_task, evidence) => ({ verified: evidence, refused: [] }),
       readEntries: () => null,
       chatId: 7,
+      sessionFileId: 'spec-session',
       check: { check: async () => {} },
       dispatchAllowed: () => false,
       source: 'spec',
@@ -407,5 +409,134 @@ describe('the tasks tool', () => {
       message = error instanceof Error ? error.message : String(error);
     }
     expect(message).to.contain('may not retry');
+  });
+
+  it('takes the work path of a create, names the folder in the reply, and prints it in the read', async () => {
+    mkdirSync(join(root, 'docs'));
+    store.setPathRulesReader(async () => [{ path: 'docs', name: 'Docs', mode: 'allow' }]);
+    const tool = createTasksTool(deps);
+    const created = await tool.run({ action: 'create', title: 'Sort the files', workPath: 'Docs' });
+    const task = store.list()[0]!;
+    expect(task.workPath).to.equal(join(root, 'docs'));
+    expect(created.text).to.contain(`It works in ${join(root, 'docs')}.`);
+    const read = await tool.run({ action: 'read', id: task.id });
+    expect(read.text).to.contain(`work path: ${join(root, 'docs')}`);
+    const plain = await tool.run({ action: 'create', title: 'Plain' });
+    expect(plain.text).to.not.contain('It works in');
+    expect(store.list().find((record) => record.title === 'Plain')?.workPath).to.equal(null);
+  });
+
+  it('names a task whose session waits on a permission card in the read', async () => {
+    const tool = createTasksTool(deps);
+    const task = (await store.create(draft('Sort the files')))!;
+    await store.dispatch(task.id, 'new-session', null);
+    await store.bindSession(task.id, 7, 'session-7');
+    const waiting = createTasksTool({ ...deps, pendingRequests: () => [{ source: 'chat-agent:7' }] });
+    expect((await waiting.run({ action: 'read', id: task.id })).text).to.contain('waits: the session waits on a permission card');
+    // A card of another chat holds nothing.
+    const elsewhere = createTasksTool({ ...deps, pendingRequests: () => [{ source: 'chat-agent:9' }] });
+    expect((await elsewhere.run({ action: 'read', id: task.id })).text).to.not.contain('waits:');
+    expect((await tool.run({ action: 'read', id: task.id })).text).to.not.contain('waits:');
+  });
+
+  /** One running task whose session is chat 7, with the fields the create names. */
+  async function runningTask(create: Partial<TaskCreateInput> = {}): Promise<TaskRecord> {
+    const task = (await store.create({ ...draft('Sort the files'), ...create }))!;
+    await store.dispatch(task.id, 'new-session', null);
+    await store.bindSession(task.id, 7, 'session-7');
+    return task;
+  }
+
+  it('takes the ask limit of a create, keeps zero as asking off, and sets none without the argument', async () => {
+    const tool = createTasksTool(deps);
+    await tool.run({ action: 'create', title: 'Sort the files', maxAsks: 3 });
+    await tool.run({ action: 'create', title: 'Name the files', maxAsks: 0 });
+    await tool.run({ action: 'create', title: 'Move the files' });
+    // An argument of another shape reads as absent.
+    await tool.run({ action: 'create', title: 'Copy the files', maxAsks: -1 });
+    const taskOf = (title: string): TaskRecord => store.list().find((task) => task.title === title)!;
+    expect(taskOf('Sort the files').maxAsks).to.equal(3);
+    expect(taskOf('Name the files').maxAsks).to.equal(0);
+    expect(taskOf('Move the files').maxAsks).to.equal(null);
+    expect(taskOf('Copy the files').maxAsks).to.equal(null);
+    expect((await tool.run({ action: 'read', id: taskOf('Sort the files').id })).text).to.contain('asks: 0 of 3 this stretch');
+    expect((await tool.run({ action: 'read', id: taskOf('Move the files').id })).text).to.contain('the default of the workspace applies');
+  });
+
+  it('refuses an ask past the limit of the record, and counts the asks of one running stretch', async () => {
+    const task = await runningTask({ maxAsks: 2 });
+    const tool = createTasksTool(deps);
+    expect((await tool.run({ action: 'ask', id: task.id, question: 'Which folder?' })).text).to.contain('now waits (blocked)');
+    await store.unblock(task.id);
+    await tool.run({ action: 'ask', id: task.id, question: 'Which branch?' });
+    await store.unblock(task.id);
+    // The third ask changes nothing: the task runs on and nothing blocks.
+    const refused = await tool.run({ action: 'ask', id: task.id, question: 'Which name?' });
+    expect(refused.text).to.contain('spent its 2 asks');
+    expect(store.get(task.id)).to.include({ status: 'running', asks: 2 });
+    expect((await tool.run({ action: 'read', id: task.id })).text).to.contain('asks: 2 of 2 this stretch');
+  });
+
+  it('binds the default of the workspace to a record that sets no limit', async () => {
+    const task = await runningTask();
+    const limited = createTasksTool({ ...deps, workspaceAskLimit: async () => 1 });
+    await limited.run({ action: 'ask', id: task.id, question: 'Which folder?' });
+    await store.unblock(task.id);
+    expect((await limited.run({ action: 'ask', id: task.id, question: 'Which branch?' })).text).to.contain('spent its 1 ask');
+    // The limit of the record wins over the default of the workspace, and zero turns asking off.
+    const own = await runningTask({ maxAsks: 0 });
+    const off = createTasksTool({ ...deps, workspaceAskLimit: async () => 5 });
+    expect((await off.run({ action: 'ask', id: own.id, question: 'Which?' })).text).to.contain('Asks are off');
+    expect(store.get(own.id)).to.include({ status: 'running', asks: 0 });
+  });
+
+  it('turns asking off with a default of zero on the workspace', async () => {
+    const task = await runningTask();
+    const off = createTasksTool({ ...deps, workspaceAskLimit: async () => 0 });
+    expect((await off.run({ action: 'ask', id: task.id, question: 'Which?' })).text).to.contain('Asks are off');
+    expect(store.get(task.id)).to.include({ status: 'running', asks: 0 });
+  });
+
+  it('lets a task ask without a limit', async () => {
+    const task = await runningTask();
+    const tool = createTasksTool(deps);
+    for (const question of ['One?', 'Two?', 'Three?', 'Four?']) {
+      expect((await tool.run({ action: 'ask', id: task.id, question })).text).to.contain('now waits (blocked)');
+      await store.unblock(task.id);
+    }
+    expect(store.get(task.id)?.asks).to.equal(4);
+  });
+
+  it('clears the asks with the running stretch', async () => {
+    const task = await runningTask();
+    const tool = createTasksTool(deps);
+    await tool.run({ action: 'ask', id: task.id, question: 'One?' });
+    await store.unblock(task.id);
+    await store.cancel(task.id, 'Called off.');
+    await store.reopen(task.id);
+    expect(store.get(task.id)).to.include({ status: 'draft', asks: 0 });
+  });
+
+  it('lists the record actions each chat holds, as the read answers', async () => {
+    const task = (await store.create(draft('Sort the files')))!;
+    const tool = createTasksTool(deps);
+    // A draft of chat 7, its origin: it reads, waits, dispatches, sends, cancels, and writes the checklist.
+    expect((await tool.run({ action: 'read', id: task.id })).text).to.contain(
+      'actions (this chat): read, wait, dispatch, send, cancel, goals',
+    );
+    // Another chat only reads and waits.
+    const other = createTasksTool({ ...deps, chatId: 8 });
+    expect((await other.run({ action: 'read', id: task.id })).text).to.contain('actions (this chat): read, wait');
+    // The session that runs the task writes its plan and settles the work.
+    await store.dispatch(task.id, 'new-session', null);
+    await store.bindSession(task.id, 7, 'session-7');
+    expect((await tool.run({ action: 'read', id: task.id })).text).to.contain(
+      'actions (this chat): read, wait, send, cancel, plan, goals, prove, ask, complete, fail',
+    );
+    // A failed record reopens and retries for the chat that owns it, and its plan no longer changes.
+    await store.fail(task.id, 'Broke.');
+    expect((await tool.run({ action: 'read', id: task.id })).text).to.contain(
+      'actions (this chat): read, wait, send, reopen, retry, goals',
+    );
   });
 });

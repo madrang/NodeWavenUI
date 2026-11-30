@@ -97,18 +97,64 @@ const PATH_MODE_MEANING: Readonly<Record<PathRuleMode, string>> = {
  * @returns The document text: the whole list of registered paths with name, mode, and meaning.
  */
 export function knownPathsDocument(rules: readonly PathRule[]): string {
-  const lines = rules.map((rule) => {
-    const name = rule.name ? `**${rule.name}** — ` : '';
-    return `- ${name}\`${rule.path}\` — ${rule.mode}: ${PATH_MODE_MEANING[rule.mode]}`;
-  });
+  const lines = knownPathLines(rules);
   const list = lines.length > 0 ? lines.join('\n') : '- (no path is registered)';
   return [
     '# Known paths',
     '',
-    'The registered paths of the workspace and the agent access each one grants. A folder covers everything below it, and the longest rule wins. A path without a rule asks one card on read, and every write proposes a patch for review whatever the path. The workspace config files (the marker, the settings file, the remote certificate folder) refuse every access until a rule opens them.',
+    'The registered paths and the agent access each one grants. A path hangs under the workspace or is absolute, so a folder outside the workspace is a known path too. A folder covers everything below it, and the longest rule wins. A path without a rule asks one card on read, and every write proposes a patch for review whatever the path. The workspace config files (the marker, the settings file, the remote certificate folder) refuse every access until a rule opens them.',
     '',
     list,
     '',
+  ].join('\n');
+}
+
+/** The one line of each known path: its name, its path, and its access. Empty without a rule. */
+function knownPathLines(rules: readonly PathRule[]): string[] {
+  return rules.map((rule) => {
+    const name = rule.name ? `**${rule.name}** — ` : '';
+    return `- ${name}\`${rule.path}\` — ${rule.mode}: ${PATH_MODE_MEANING[rule.mode]}`;
+  });
+}
+
+/** The facts of the environment one chat runs in, as every request states them to the model. */
+export interface EnvironmentFacts {
+  /** The absolute path of the working folder of the chat. */
+  readonly workPath: string;
+  /** The absolute path of the workspace folder. */
+  readonly workspacePath: string;
+  /** The platform the commands run on, as the host names it. */
+  readonly platform: string;
+  /** The shell the commands run through. */
+  readonly shell: string;
+  /** True when the working folder sits in a git repository, false when it does not, and null when
+   * the check did not read. */
+  readonly gitRepository: boolean | null;
+  /** The known paths of the workspace. */
+  readonly pathRules: readonly PathRule[];
+}
+
+/**
+ * Builds the environment block of one provider request: the folders the agent works in, the
+ * platform and the shell its commands run through, and the known paths with their access. The
+ * engine builds it from the live facts of each turn, so it sits in no stored prompt, and the model
+ * reads the current folders without a document read.
+ *
+ * @param facts The environment facts of the chat.
+ * @returns The block text.
+ */
+export function environmentDocument(facts: EnvironmentFacts): string {
+  const paths = knownPathLines(facts.pathRules);
+  return [
+    '# Environment',
+    ` - Working directory: ${facts.workPath}`,
+    ` - Workspace folder: ${facts.workspacePath}. The chats, the patches, the tasks, and the instructions of NodeWavenUI sit there.`,
+    ` - Platform: ${facts.platform}`,
+    ` - Shell: ${facts.shell}`,
+    ` - Git repository: ${facts.gitRepository ?? 'unknown'}`,
+    ' - Known paths:',
+    ...(paths.length > 0 ? paths : ['- (no path is registered)']).map((line) => `   ${line}`),
+    'A relative path joins the working directory, and a run call starts there. A known path grants or refuses access without a card, and any other path asks one card on a read.',
   ].join('\n');
 }
 

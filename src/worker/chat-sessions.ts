@@ -97,6 +97,9 @@ export interface StoredChatSession {
   readonly outputTokens?: number;
   /** The system prompt the chat bound on its first send, when it sent one. */
   readonly systemPrompt?: StoredSystemPrompt;
+  /** The environment block the chat froze when its session started, after the bound prompt. It stays
+   * for the life of the chat. */
+  readonly systemEnvironment?: string;
   /** The reasoning effort the chat pinned, when it pins one. Unset follows the workspace default. */
   readonly thinkingLevel?: ThinkingLevel;
 }
@@ -238,12 +241,14 @@ export function readStoredChatSession(value: unknown): StoredChatSession | null 
   const contextTokens = candidate.contextTokens;
   const outputTokens = candidate.outputTokens;
   const systemPrompt = readStoredSystemPrompt(candidate.systemPrompt);
+  const systemEnvironment = candidate.systemEnvironment;
   if (
     (Object.hasOwn(candidate, 'boundProviderId') && typeof boundProviderId !== 'string') ||
     (Object.hasOwn(candidate, 'boundModel') && typeof boundModel !== 'string') ||
     (Object.hasOwn(candidate, 'contextTokens') && typeof contextTokens !== 'number') ||
     (Object.hasOwn(candidate, 'outputTokens') && typeof outputTokens !== 'number') ||
     (Object.hasOwn(candidate, 'systemPrompt') && !systemPrompt) ||
+    (Object.hasOwn(candidate, 'systemEnvironment') && typeof systemEnvironment !== 'string') ||
     (Object.hasOwn(candidate, 'thinkingLevel') && !isThinkingLevel(candidate.thinkingLevel))
   ) {
     return null;
@@ -258,6 +263,7 @@ export function readStoredChatSession(value: unknown): StoredChatSession | null 
     ...(Object.hasOwn(candidate, 'contextTokens') ? { contextTokens: contextTokens as number } : {}),
     ...(Object.hasOwn(candidate, 'outputTokens') ? { outputTokens: outputTokens as number } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
+    ...(systemEnvironment ? { systemEnvironment: systemEnvironment as string } : {}),
     ...(isThinkingLevel(candidate.thinkingLevel) ? { thinkingLevel: candidate.thinkingLevel } : {}),
   };
 }

@@ -32,6 +32,7 @@ const FRAME_MODE_KEY = 'window-frame';
 const LANGUAGE_KEY = 'language';
 const AGENT_TURN_LIMIT_KEY = 'agent-turn-limit';
 const TASK_CONCURRENCY_KEY = 'task-concurrency-limit';
+const TASK_ASK_LIMIT_KEY = 'task-ask-limit';
 const AGENT_THINKING_KEY = 'agent-thinking';
 const CHAT_KEY_KEY = 'chat-key';
 const AGENT_TOOL_DEFAULTS_KEY = 'agent-tool-defaults';
@@ -436,6 +437,39 @@ export class WorkspaceSettingsStore {
    */
   async saveTaskConcurrency(limit: number | null): Promise<void> {
     await this.backend.set(TASK_CONCURRENCY_KEY, JSON.stringify(limit));
+  }
+
+  /**
+   * Reads the default ask limit of the workspace: the questions one running stretch of a task
+   * allows when the record sets no limit of its own.
+   *
+   * @returns The limit, or null when the workspace sets none. Zero turns asking off. A missing or
+   * invalid record means no limit.
+   * @throws StorageError when the store fails.
+   */
+  async loadTaskAskLimit(): Promise<number | null> {
+    const raw = await this.backend.get(TASK_ASK_LIMIT_KEY);
+    if (!raw) {
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      console.warn('[NodeWavenUI] the stored task ask limit is damaged and ignored. The workspace sets no limit.');
+      return null;
+    }
+    return typeof parsed === 'number' && Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+
+  /**
+   * Writes the default ask limit of the workspace.
+   *
+   * @param limit The limit to persist, or null for no limit.
+   * @throws StorageError when the store fails.
+   */
+  async saveTaskAskLimit(limit: number | null): Promise<void> {
+    await this.backend.set(TASK_ASK_LIMIT_KEY, JSON.stringify(limit));
   }
 
   /**

@@ -7,7 +7,7 @@
  */
 
 import { isRecord } from '../shared/records.js';
-import type { CorePermissionState } from '../shared/core-api.js';
+import type { CorePermissionState, PermissionRememberScope } from '../shared/core-api.js';
 import type { PermissionRule, PrincipalKind } from '../shared/permissions.js';
 import type { NodeWavenBridge } from '../shared/bridge.js';
 
@@ -92,14 +92,17 @@ export class PermissionGate {
 
   /**
    * Resolves one queued request in the worker core.
-   * The always choice persists one rule that covers the request, so the next equal call decides without a request.
+   * A remembered workspace choice stores one rule that covers the call the card showed, so the next
+   * equal call decides without a request. A remembered chat choice stays in the memory of the core
+   * for that chat.
    *
    * @param id The request id.
    * @param approve True approves the call, false rejects it.
-   * @param remember True persists the decision as a rule.
+   * @param remember True remembers the decision.
+   * @param scope Where the remembered choice lives. The default is the workspace.
    */
-  async resolveRequest(id: number, approve: boolean, remember: boolean): Promise<void> {
-    await this.bridge.core.request('permission.resolve', { id, approve, remember });
+  async resolveRequest(id: number, approve: boolean, remember: boolean, scope: PermissionRememberScope = 'workspace'): Promise<void> {
+    await this.bridge.core.request('permission.resolve', { id, approve, remember, scope });
   }
 
   /**

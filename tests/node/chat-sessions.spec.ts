@@ -35,6 +35,7 @@ describe('the chat session reader', () => {
         contextTokens: 120,
         outputTokens: 340,
         systemPrompt: { sourceIds: ['agents-md'], title: 'AGENTS.md', text: 'Be terse.' },
+        systemEnvironment: '# Environment\n - Working directory: /work',
       }),
     );
     expect(read).to.not.equal(null);
@@ -43,6 +44,7 @@ describe('the chat session reader', () => {
     expect(read?.contextTokens).to.equal(120);
     expect(read?.outputTokens).to.equal(340);
     expect(read?.systemPrompt).to.deep.equal({ sourceIds: ['agents-md'], title: 'AGENTS.md', text: 'Be terse.' });
+    expect(read?.systemEnvironment).to.equal('# Environment\n - Working directory: /work');
   });
 
   it('reads every entry role and drops unknown fields', () => {
@@ -92,6 +94,7 @@ describe('the chat session reader', () => {
     expect(readStoredChatSession(session({ boundModel: null }))).to.equal(null);
     expect(readStoredChatSession(session({ systemPrompt: { sourceIds: ['agents-md'], title: 'AGENTS.md' } }))).to.equal(null);
     expect(readStoredChatSession(session({ systemPrompt: { sourceIds: [''], title: 'x', text: '' } }))).to.equal(null);
+    expect(readStoredChatSession(session({ systemEnvironment: 7 }))).to.equal(null);
   });
 
   it('reads the source list of a prompt, empty for the none prompt', () => {

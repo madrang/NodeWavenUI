@@ -14,13 +14,18 @@ import { adoptStyles, loadTemplate } from '../../ui/template.js';
 import {
   buildBoardSections,
   fillCategoryFilter,
+  fillKnownPathList,
   fillPrioritySelect,
   fillTemplateSelect,
+  KNOWN_PATH_LIST_ID,
+  readAskInput,
   readCapInput,
   readLines,
+  weekdayName,
   type BoardEditState,
   type TaskBoardDeps,
 } from '../../task-board.js';
+import type { JobIntervalUnit, JobScheduleInput } from '../../../shared/jobs.js';
 import {
   TASK_MIN_TOKEN_CAP,
   TASK_MIN_TURN_CAP,
@@ -77,14 +82,15 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
   if (!groups) {
     throw new Error('The task board template holds no groups container.');
   }
-  const refreshTemplates = wireCreateForm(content, deps);
+  const refreshPickers = wireCreateForm(content, deps);
   const categoryFilter = content.querySelector<HTMLSelectElement>('.task-category-filter');
   if (!categoryFilter) {
     throw new Error('The task board template holds no category filter.');
   }
-  /** Ends the store subscription and the session list subscription of this view. */
+  /** Ends the store subscription, the session list subscription, and the permission subscription of this view. */
   let dispose = (): void => {};
   let disposeSessions = (): void => {};
+  let disposePermissions = (): void => {};
   const edit: BoardEditState = {
     store: deps.store,
     editingId: null,
@@ -100,9 +106,9 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
     rerender();
   });
   const rerender = (): void => {
-    // The filter and the template list follow the store, and they keep the choice of the user.
+    // The filter, the template list, and the known path list follow the store, and they keep the choice of the user.
     fillCategoryFilter(categoryFilter, deps.store, edit.categoryFilter);
-    refreshTemplates();
+    refreshPickers();
     // An answer in progress keeps its field: the rebuild hands the focus back to it.
     const answering = Boolean(document.activeElement?.classList.contains('task-ask-input'));
     groups.replaceChildren(...buildBoardSections(deps, edit));
@@ -118,9 +124,10 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
     title: translateMessage('tasks', 'viewTitle'),
     content,
     onClose: () => {
-      // The close of the tab ends both subscriptions, forgets the board, and takes its content out of the page.
+      // The close of the tab ends every subscription, forgets the board, and takes its content out of the page.
       dispose();
       disposeSessions();
+      disposePermissions();
       openBoard = null;
       getWorkarea().unregister(VIEW_ID);
       content.remove();
@@ -141,13 +148,16 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
   dispose = deps.store.subscribe(rerender);
   // A chat that opens or closes changes the sessions the cards offer.
   disposeSessions = deps.subscribeSessions(rerender);
+  // A permission card that queues or resolves changes the cards that wait on one.
+  disposePermissions = deps.subscribePermissions?.(rerender) ?? ((): void => {});
   rerender();
   getWorkarea().register(VIEW_ID, view);
 }
 
 /** Wires the create form of the template against the store: a trimmed title creates a draft. A cap
  * field takes a whole number above zero, an empty field means no cap, and the time limit reads in
- * minutes. A template of the picker fills the fields of the form, which stay editable.
+ * minutes. A template of the picker fills the fields of the form, which stay editable. A schedule
+ * of the last row turns the same fields into a job: each fire of the job creates a record.
  *
  * @returns The refill of the template list, for each render of the view.
  */
@@ -160,13 +170,26 @@ function wireCreateForm(content: HTMLElement, deps: TaskBoardDeps): () => void {
   const goal = content.querySelector<HTMLInputElement>('.task-create-goal');
   const goals = content.querySelector<HTMLTextAreaElement>('.task-create-goals');
   const category = content.querySelector<HTMLInputElement>('.task-create-category');
+  const workPath = content.querySelector<HTMLInputElement>('.task-create-workpath');
+  const knownPaths = content.querySelector<HTMLDataListElement>(`#${KNOWN_PATH_LIST_ID}`);
   const tokens = content.querySelector<HTMLInputElement>('.task-create-tokens');
   const turns = content.querySelector<HTMLInputElement>('.task-create-turns');
   const timeout = content.querySelector<HTMLInputElement>('.task-create-timeout');
+  const asks = content.querySelector<HTMLInputElement>('.task-create-asks');
   const priority = content.querySelector<HTMLSelectElement>('.task-create-priority');
+  const scheduleKind = content.querySelector<HTMLSelectElement>('.task-create-schedule-kind');
+  const scheduleDelay = content.querySelector<HTMLInputElement>('.task-create-schedule-delay');
+  const scheduleAt = content.querySelector<HTMLInputElement>('.task-create-schedule-at');
+  const scheduleEvery = content.querySelector<HTMLInputElement>('.task-create-schedule-every');
+  const scheduleUnit = content.querySelector<HTMLSelectElement>('.task-create-schedule-unit');
+  const scheduleTime = content.querySelector<HTMLInputElement>('.task-create-schedule-time');
+  const scheduleDays = content.querySelector<HTMLElement>('.task-create-schedule-days');
+  const createJob = content.querySelector<HTMLButtonElement>('.task-create-job');
   if (
     !form || !template || !templateRemove || !title || !description || !goal || !goals || !category ||
-    !tokens || !turns || !timeout || !priority
+    !workPath || !knownPaths || !tokens || !turns || !timeout || !asks || !priority ||
+    !scheduleKind || !scheduleDelay || !scheduleAt || !scheduleEvery || !scheduleUnit ||
+    !scheduleTime || !scheduleDays || !createJob
   ) {
     throw new Error('The task board template holds an incomplete create form.');
   }
@@ -177,13 +200,15 @@ function wireCreateForm(content: HTMLElement, deps: TaskBoardDeps): () => void {
   fillPrioritySelect(priority, TASK_PRIORITY_DEFAULT);
   const pickedTemplate = (): TaskTemplate | undefined =>
     deps.store.templates().find((candidate) => candidate.id === template.value);
-  /** Refills the template list, and keeps the template the user picked while it exists. */
-  const refreshTemplates = (): void => {
+  /** Refills the template list and the known path list, and keeps the template the user picked
+   * while it exists. */
+  const refreshPickers = (): void => {
     const selected = template.value;
     fillTemplateSelect(template, deps.store);
     template.value = [...template.options].some((option) => option.value === selected) ? selected : '';
+    fillKnownPathList(knownPaths, deps.knownPaths());
   };
-  refreshTemplates();
+  refreshPickers();
   template.addEventListener('change', () => {
     const picked = pickedTemplate();
     if (picked) {
@@ -199,32 +224,131 @@ function wireCreateForm(content: HTMLElement, deps: TaskBoardDeps): () => void {
       deps.removeTemplate(template.value);
     }
   });
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const trimmed = title.value.trim();
-    if (!trimmed) {
-      return;
-    }
+  /** Reads the fields a draft and a job share: the brief, the checklist, the plan of the picked
+   * template, the group, the caps, the ask limit, the place in the queue, and the work folder. */
+  const readForm = () => {
     const minutes = readCapInput(timeout.value);
     // The plan of the picked template rides along: the create form holds no field for it.
-    const picked = pickedTemplate();
-    void deps.store.create({
-      title: trimmed,
+    return {
+      title: title.value.trim(),
       description: description.value.trim(),
       goal: goal.value.trim(),
-      origin: 'user',
-      originChatId: null,
-      parentTaskId: null,
-      blockedBy: [],
       maxTokens: readCapInput(tokens.value),
       maxTurns: readCapInput(turns.value),
       timeoutMs: minutes ? minutes * 60_000 : null,
+      maxAsks: readAskInput(asks.value),
       priority: Number(priority.value),
       goals: readLines(goals.value),
-      plan: picked?.plan ?? [],
+      plan: pickedTemplate()?.plan ?? [],
       category: category.value.trim(),
-    });
+      workPath: workPath.value.trim() || null,
+    };
+  };
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = readForm();
+    if (!input.title) {
+      return;
+    }
+    // The core refuses a work folder it cannot read or that denies every access. The field shows
+    // the reason, and the form keeps its text.
+    workPath.setCustomValidity('');
+    deps.store
+      .create({ ...input, origin: 'user', originChatId: null, parentTaskId: null, blockedBy: [] })
+      .catch((error: unknown) => {
+        workPath.setCustomValidity(error instanceof Error ? error.message : String(error));
+        workPath.reportValidity();
+      });
   });
-  // Each render of the view refills the list, so a saved or removed template shows at once.
-  return refreshTemplates;
+  // The weekday boxes of the daily schedule read Monday first, in the language of the app.
+  for (const day of [1, 2, 3, 4, 5, 6, 0]) {
+    const label = document.createElement('label');
+    label.className = 'task-create-schedule-day';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = String(day);
+    label.append(box, document.createTextNode(weekdayName(day)));
+    scheduleDays.append(label);
+  }
+  /** Reads the fields of the picked schedule. A schedule of no kind reads none. */
+  const scheduleFields = (): HTMLElement[] => {
+    switch (scheduleKind.value) {
+      case 'delay':
+        return [scheduleDelay];
+      case 'once':
+        return [scheduleAt];
+      case 'interval':
+        return [scheduleEvery, scheduleUnit];
+      case 'daily':
+        return [scheduleTime, scheduleDays];
+      default:
+        return [];
+    }
+  };
+  /** Reads the date of one instant as the local value of a date and time field: `YYYY-MM-DDTHH:mm`. */
+  const localMinute = (date: Date): string => {
+    const pad = (value: number): string => String(value).padStart(2, '0');
+    const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    return `${day}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
+  /** Shows the fields of the picked schedule, and hides and disables the others, so they take no
+   * part in the validity of the form. The job button shows with a schedule. */
+  const showSchedule = (): void => {
+    const fields = scheduleFields();
+    for (const control of [scheduleDelay, scheduleAt, scheduleEvery, scheduleUnit, scheduleTime]) {
+      const shown = fields.includes(control);
+      control.hidden = !shown;
+      control.disabled = !shown;
+      // The unit carries a default, so only a value field asks for one.
+      control.required = shown && control !== scheduleUnit;
+    }
+    scheduleDays.hidden = !fields.includes(scheduleDays);
+    if (scheduleKind.value === 'once') {
+      // A date that passed creates no job: the field starts at the current minute.
+      scheduleAt.min = localMinute(new Date());
+    }
+    scheduleKind.setCustomValidity('');
+    createJob.hidden = fields.length === 0;
+  };
+  /** Reads the schedule the form shows. */
+  const readSchedule = (): JobScheduleInput => {
+    switch (scheduleKind.value) {
+      case 'delay':
+        return { kind: 'delay', delayMinutes: Number(scheduleDelay.value) };
+      case 'once':
+        return { kind: 'once', at: scheduleAt.value };
+      case 'interval':
+        return { kind: 'interval', unit: scheduleUnit.value as JobIntervalUnit, every: Number(scheduleEvery.value) };
+      default: {
+        const weekdays = [...scheduleDays.querySelectorAll<HTMLInputElement>('input:checked')].map((box) => Number(box.value));
+        // A daily schedule with no weekday checked runs on every day.
+        return weekdays.length > 0 ? { kind: 'daily', time: scheduleTime.value, weekdays } : { kind: 'daily', time: scheduleTime.value };
+      }
+    }
+  };
+  scheduleKind.addEventListener('change', showSchedule);
+  showSchedule();
+  createJob.addEventListener('click', () => {
+    // The reason of an earlier refusal leaves first, so the validity of the form reads the fields.
+    scheduleKind.setCustomValidity('');
+    if (!form.checkValidity()) {
+      form.reportValidity();
+      return;
+    }
+    // The core anchors the schedule at the instant it reads the input, so the page computes no time.
+    deps.jobs
+      .create({ ...readForm(), schedule: readSchedule() })
+      .then(() => {
+        scheduleKind.value = 'none';
+        showSchedule();
+      })
+      .catch((error: unknown) => {
+        // A schedule that holds no future fire, or a work folder the core refuses, shows its reason.
+        scheduleKind.setCustomValidity(error instanceof Error ? error.message : String(error));
+        scheduleKind.reportValidity();
+      });
+  });
+  // Each render of the view refills the lists, so a saved or removed template and a changed known
+  // path show at once.
+  return refreshPickers;
 }

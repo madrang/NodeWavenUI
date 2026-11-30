@@ -11,12 +11,12 @@ export const COMMAND_TOOL_DEFINITIONS: readonly WindowToolDefinition[] = [
   {
     name: 'run',
     description:
-      'Runs one command through the system shell and answers stdout, stderr, and the exit code. A relative cwd joins the workspace root, and the default cwd is the workspace root. The shell runs the command as given: parse nothing, trust no rewritten form. The permission gate asks one card that shows the parsed stages of the command. With background true the command answers its process id at once and keeps running: read it with process_output and stop it with process_stop.',
+      'Runs one command through the system shell and answers stdout, stderr, and the exit code. The command starts in the working folder of the caller: the work path of the task its chat runs, else the workspace folder. A relative cwd joins that folder. The shell runs the command as given: parse nothing, trust no rewritten form. The permission gate asks one card that shows the parsed stages of the command. With background true the command answers its process id at once and keeps running: read it with process_output and stop it with process_stop.',
     inputSchema: {
       type: 'object',
       properties: {
         command: { type: 'string', description: 'The command line the shell runs.' },
-        cwd: { type: 'string', description: 'The working directory of the command. Default the workspace root.' },
+        cwd: { type: 'string', description: 'The working directory of the command. Default the working folder of the caller.' },
         timeoutMs: { type: 'integer', default: 120000, description: 'The foreground cap, in milliseconds. Default 120000.' },
         background: { type: 'boolean', default: false, description: 'True to answer the process id at once and keep running.' },
       },

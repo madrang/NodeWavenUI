@@ -21,6 +21,8 @@ import { WorkerPermissionGate } from './permission-gate.js';
 import { PatchStore } from './patch-store.js';
 import { TaskStore } from './task-store.js';
 import { TaskTemplateStore } from './task-templates.js';
+import { JobStore } from './job-store.js';
+import { JobScheduler } from './job-scheduler.js';
 import { ChatSessionStore } from './chat-sessions.js';
 import { ChatEngine, type EngineMainCalls } from './chat-engine.js';
 import { workerPromptFileLister, workerSystemPromptSources } from './system-prompts.js';
@@ -44,6 +46,8 @@ import {
   readChatSendPayload,
   readChatThinkingPayload,
   readIdPayload,
+  readJobCreatePayload,
+  readJobEnabledPayload,
   readPatchDenyPayload,
   readPatchProposePayload,
   readPatchTaskSetPayload,
@@ -67,6 +71,7 @@ import {
   WORKER_STORAGE_IDS,
   type CoreChat,
   type CoreChatState,
+  type CoreJobState,
   type CorePatchState,
   type CorePermissionState,
   type CoreTaskState,
@@ -107,6 +112,12 @@ let tasks: TaskStore | null = null;
 
 /** The task templates of the workspace, in the `templates/` folder. Null until the start message opened the storage. */
 let templates: TaskTemplateStore | null = null;
+
+/** The scheduled jobs of the workspace, in the `jobs/` folder. Null until the start message opened the storage. */
+let jobs: JobStore | null = null;
+
+/** The scheduler that fires the jobs. Null until the start message opened the storage. */
+let jobScheduler: JobScheduler | null = null;
 
 /** The chat session store of the workspace. Null until the start message opened the storage. */
 let chatSessions: ChatSessionStore | null = null;
@@ -189,6 +200,15 @@ function emitTaskState(): void {
   };
   send({ kind: 'event', event: { channel: 'task.event', payload: state } });
   remote?.broadcast('tasks', state);
+}
+
+/** Sends the job state to every surface: every scheduled job with the ledger of its fires. */
+function emitJobState(): void {
+  if (!jobs) {
+    return;
+  }
+  const state: CoreJobState = { jobs: jobs.list() };
+  send({ kind: 'event', event: { channel: 'job.event', payload: state } });
 }
 
 /** Sends one message to the main process. */
@@ -283,6 +303,13 @@ async function openStorage(start: WorkerStart): Promise<void> {
   templates = new TaskTemplateStore(start.directoryPath);
   await templates.load();
   templates.subscribe(emitTaskState);
+  jobs = new JobStore(start.directoryPath);
+  await jobs.load();
+  jobs.subscribe(emitJobState);
+  // The work folder of a job resolves at the create of the job, so a folder no task works in
+  // refuses there and not at each fire.
+  const taskRecords = tasks;
+  jobs.setWorkPathResolver((input) => taskRecords.resolveWorkPath(input));
   tasks.onSettle((task) => {
     send({ kind: 'event', event: { channel: 'task.settle', payload: task } });
   });
@@ -308,7 +335,10 @@ async function openStorage(start: WorkerStart): Promise<void> {
     }
     return text;
   });
-  settingsStore = new WorkspaceSettingsStore(backend);
+  const settings = new WorkspaceSettingsStore(backend);
+  settingsStore = settings;
+  // The work path of a task names a known path by path or by name, so the store reads the live list.
+  tasks.setPathRulesReader(() => settings.loadPathRules());
   storageShares = new StorageShareRegistry(
     backend,
     (setupId) => sharedStorageSetup(setupId),
@@ -350,6 +380,11 @@ async function openStorage(start: WorkerStart): Promise<void> {
   });
   // The records that lived before a restart resume: a running task hears one notice, and the queue pumps.
   engine?.recoverTasks();
+  // The scheduler of the jobs wakes on its own timer, so a fire needs no window. Each of its passes
+  // ends with the queue pump, and its first pass settles the fires the app slept through.
+  jobScheduler = new JobScheduler({ jobs, tasks, pump: () => engine?.pumpTasks() });
+  jobScheduler.start();
+  emitJobState();
   const settingsForRemote = new WorkspaceSettingsStore(backend);
   remote = new RemoteServer(
     settingsForRemote,
@@ -534,7 +569,7 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
         replyError(id, 'The permission.resolve call needs an open storage and a full resolve payload.');
         return;
       }
-      await gate.resolveRequest(resolve.id, resolve.approve, resolve.remember);
+      await gate.resolveRequest(resolve.id, resolve.approve, resolve.remember, resolve.scope);
       replyValue(id, null);
       return;
     }
@@ -824,6 +859,46 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
         return;
       }
       await templates.remove(call.id);
+      replyValue(id, null);
+      return;
+    }
+    case 'job.list': {
+      if (!jobs) {
+        replyError(id, 'The worker core holds no job store.');
+        return;
+      }
+      replyValue(id, { jobs: jobs.list() } satisfies CoreJobState);
+      return;
+    }
+    case 'job.create': {
+      const input = isRecord(payload) ? readJobCreatePayload(payload.input) : null;
+      if (!input || !jobs) {
+        replyError(id, 'The job.create call needs an open job store and a full input.');
+        return;
+      }
+      replyValue(id, await jobs.create(input));
+      // A new job may hold a fire that is due at once, so the scheduler reads it without the wait of a pass.
+      void jobScheduler?.tick();
+      return;
+    }
+    case 'job.setEnabled': {
+      const call = readJobEnabledPayload(payload);
+      if (!call || !jobs) {
+        replyError(id, 'The job.setEnabled call needs an open job store, a job id, and the flag.');
+        return;
+      }
+      replyValue(id, await jobs.setEnabled(call.id, call.enabled));
+      // A job that resumes may hold a fire that fell due while it paused.
+      void jobScheduler?.tick();
+      return;
+    }
+    case 'job.remove': {
+      const call = readTaskStringIdPayload(payload);
+      if (!call || !jobs) {
+        replyError(id, 'The job.remove call needs an open job store and a job id.');
+        return;
+      }
+      await jobs.remove(call.id);
       replyValue(id, null);
       return;
     }

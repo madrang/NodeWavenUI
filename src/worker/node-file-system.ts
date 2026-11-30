@@ -4,7 +4,8 @@
  * and the caller decides what the failure means. The mutations throw, so a failed write surfaces.
  */
 
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 
 /**
  * Joins a directory path and a file name into one path.
@@ -114,6 +115,35 @@ export async function renamePath(from: string, to: string): Promise<void> {
 }
 
 /**
+ * Reads the real path of one target: a symlink takes the spelling of its target, so a path the
+ * permission rules match is the path the fs reads. A target that sits absent keeps its missing
+ * tail under the real path of its nearest existing ancestor. A real path that fails to read for
+ * another reason answers the target as given.
+ *
+ * @param path The absolute path.
+ * @returns The real path.
+ */
+export async function realPath(path: string): Promise<string> {
+  let current = path;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = await realpath(current);
+      return tail.length === 0 ? real : resolve(real, ...tail);
+    } catch (error) {
+      const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+      const parent = dirname(current);
+      // Only a missing tail walks up. Any other failure, and the root, answer the path as given.
+      if ((code !== 'ENOENT' && code !== 'ENOTDIR') || parent === current) {
+        return path;
+      }
+      tail.unshift(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
  * Reads one path.
  *
  * @param path The absolute path.
@@ -125,5 +155,28 @@ export async function statPath(path: string): Promise<{ directory: boolean } | n
     return { directory: info.isDirectory() };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Reads the nearest ancestor of one folder that holds an entry, with the folder itself first: the
+ * root of a git repository, which a subfolder of the repository does not repeat.
+ *
+ * @param path The absolute path of the folder to start from.
+ * @param name The name of the entry.
+ * @returns The absolute path of the nearest ancestor that holds the entry, or null when none does.
+ */
+export async function nearestAncestorWith(path: string, name: string): Promise<string | null> {
+  let current = resolve(path);
+  for (;;) {
+    if (await statPath(join(current, name))) {
+      return current;
+    }
+    const parent = dirname(current);
+    // The root is its own parent, so the walk ends there.
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
   }
 }

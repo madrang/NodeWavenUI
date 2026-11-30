@@ -7,8 +7,10 @@
  * its review in the center workspace. The files panel lists the workspace directory as a read-only
  * tree with lazy folder expansion. The tasks panel lists the task records: a waiting review pins
  * to the top, a row click opens the task board on its record, and the footer link opens the board
- * plain. An icon click on the open section minimizes the rail to the strip, and any icon click
- * opens its section again.
+ * plain. The schedule panel lists the scheduled jobs: a job whose latest record waits for the user
+ * pins to the top, a row click opens the task board on that record, and the right click offers the
+ * pause, the resume, and the removal. An icon click on the open section minimizes the rail to the
+ * strip, and any icon click opens its section again.
  */
 
 import type { PermissionGate, PermissionRequestInfo } from './permission-gate.js';
@@ -17,6 +19,10 @@ import { requireElement } from './dom.js';
 import { joinPath, listDirectoryNames, statPath } from './file-system.js';
 import { patchCounts, patchWaitsForReview, type PatchStore } from './patch-store.js';
 import type { TaskStatus } from '../shared/tasks.js';
+import type { JobRecord } from '../shared/jobs.js';
+import { translateMessage } from './locale/index.js';
+import type { JobStore } from './job-store.js';
+import { jobLatestRecord, jobScheduleLabel } from './task-board.js';
 import type { TaskStore } from './task-store.js';
 
 /** The dependencies the rail works with. */
@@ -33,16 +39,19 @@ export interface RailDeps {
   readonly openPatch: (id: number, separateTab: boolean) => void;
   /** The task store whose records feed the events tab and the tasks panel. Null before it loads. */
   readonly taskStore: TaskStore | null;
+  /** The job store whose jobs feed the schedule panel. Null before it loads. */
+  readonly jobStore: JobStore | null;
   /** Opens the task board in the center workspace. The id focuses one record in its edit form. */
   readonly openTaskBoard: (id: string | null) => void;
   /** Opens one file of the tree in the editor view. The flag opens it in its own tab. */
   readonly openFile: (path: string, separateTab: boolean) => void;
 }
 
-/** One row of the events feed: one approval request, one patch proposal, or one task record. */
+/** One row of the events feed: one approval request, one patch proposal, or a task record. The
+ * schedule panel builds its job rows through the same shape. */
 interface RailEvent {
   readonly id: number | string;
-  readonly kind: 'approval' | 'patch' | 'task';
+  readonly kind: 'approval' | 'patch' | 'task' | 'job';
   readonly title: string;
   readonly meta: string;
   readonly time: string;
@@ -107,6 +116,8 @@ export class AppRail {
   private readonly fileTree: HTMLElement;
   private readonly taskList: HTMLElement;
   private readonly taskCount: HTMLElement;
+  private readonly scheduleList: HTMLElement;
+  private readonly scheduleCount: HTMLElement;
   private activeTab: string | null = null;
   private minimized = false;
   private openWidth = '';
@@ -142,6 +153,8 @@ export class AppRail {
     this.fileTree = requireElement<HTMLElement>('#rail-file-tree');
     this.taskList = requireElement<HTMLElement>('#rail-task-list');
     this.taskCount = requireElement<HTMLElement>('#rail-task-count');
+    this.scheduleList = requireElement<HTMLElement>('#rail-schedule-list');
+    this.scheduleCount = requireElement<HTMLElement>('#rail-schedule-count');
   }
 
   /**
@@ -168,6 +181,10 @@ export class AppRail {
     requireElement<HTMLButtonElement>('#rail-task-open').addEventListener('click', () => {
       this.deps.openTaskBoard(null);
     });
+    // The jobs are created in the create form of the task board, so the footer link opens that board.
+    requireElement<HTMLButtonElement>('#rail-schedule-open').addEventListener('click', () => {
+      this.deps.openTaskBoard(null);
+    });
     requireElement<HTMLButtonElement>('#rail-event-clear').addEventListener('click', () => {
       for (let index = this.events.length - 1; index >= 0; index -= 1) {
         const event = this.events[index];
@@ -189,9 +206,15 @@ export class AppRail {
     this.deps.taskStore?.subscribe(() => {
       this.renderEvents();
       this.renderTasks();
+      // The rows of the schedule panel read the records of the latest fires.
+      this.renderSchedule();
+    });
+    this.deps.jobStore?.subscribe(() => {
+      this.renderSchedule();
     });
     this.syncPending();
     this.renderTasks();
+    this.renderSchedule();
     void this.mountFolder(this.fileTree, this.deps.workspacePath, 0);
   }
 
@@ -496,6 +519,94 @@ export class AppRail {
         reviews > 0 ? (reviews === 1 ? '1 in review' : `${reviews} in review`) : '',
         questions > 0 ? (questions === 1 ? '1 to answer' : `${questions} to answer`) : '',
       ].filter(Boolean).join(', ') || '0 in review';
+  }
+
+  /** Renders the schedule panel and the waiting count. A job whose latest record waits for the user
+   * pins to the top, then the jobs with a next fire, then the paused jobs and the jobs that ended.
+   * A row click opens the task board on the record of the latest fire, and the right click offers
+   * the pause, the resume, and the removal. */
+  private renderSchedule(): void {
+    this.scheduleList.replaceChildren();
+    const jobs = this.deps.jobStore?.list() ?? [];
+    const rows: { readonly event: RailEvent; readonly job: JobRecord }[] = [];
+    for (const job of jobs) {
+      const record = this.deps.taskStore ? jobLatestRecord(job, this.deps.taskStore) : null;
+      // A review and a question of a session both wait for the user.
+      const waits = record?.status === 'review' || record?.status === 'blocked';
+      const live = job.enabled && job.nextRunAt !== null;
+      const clock = (instant: string): string => new Date(instant).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+      const meta = [jobScheduleLabel(job.schedule)];
+      if (!job.enabled) {
+        meta.push(translateMessage('tasks', 'jobPaused'));
+      } else if (!job.nextRunAt) {
+        meta.push(translateMessage('tasks', 'jobNoNext'));
+      } else {
+        meta.push(translateMessage('tasks', 'jobNext', { time: clock(job.nextRunAt) }));
+      }
+      if (job.lastError) {
+        meta.push(translateMessage('tasks', 'jobFailed'));
+      }
+      if (waits) {
+        meta.push(translateMessage('tasks', 'jobWaitingOne'));
+      }
+      rows.push({
+        job,
+        event: {
+          id: job.id,
+          kind: 'job',
+          title: job.title,
+          meta: meta.join(' · '),
+          // The time column reads the next fire, or the last one of a job that holds no next fire.
+          time: job.nextRunAt || job.lastRunAt ? clock(job.nextRunAt ?? job.lastRunAt ?? '') : '',
+          sortTime: Date.parse(job.nextRunAt ?? job.lastRunAt ?? job.createdAt) || 0,
+          state: (waits ? 'pending' : live ? 'live' : 'completed') as RailEvent['state'],
+          outcome: null,
+          conflicted: false,
+        },
+      });
+    }
+    rows.sort((left, right) => sortFeed(left.event, right.event));
+    for (const { event, job } of rows) {
+      const row = this.buildRow(event, event.meta);
+      row.title = translateMessage('tasks', 'jobRowTitle');
+      row.addEventListener('click', () => {
+        const record = this.deps.taskStore ? jobLatestRecord(job, this.deps.taskStore) : null;
+        this.deps.openTaskBoard(record?.id ?? null);
+      });
+      row.addEventListener('contextmenu', (menu) => {
+        menu.preventDefault();
+        showContextMenu(menu.clientX, menu.clientY, [
+          {
+            label: translateMessage('tasks', job.enabled ? 'jobPause' : 'jobResume'),
+            run: () => {
+              void this.deps.jobStore?.setEnabled(job.id, !job.enabled);
+            },
+          },
+          {
+            label: translateMessage('tasks', 'jobRemove'),
+            danger: true,
+            title: translateMessage('tasks', 'jobRemoveTitle'),
+            run: () => {
+              void this.deps.jobStore?.remove(job.id);
+            },
+          },
+        ]);
+      });
+      this.scheduleList.append(row);
+    }
+    if (rows.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'rail-empty';
+      empty.textContent = translateMessage('tasks', 'jobEmpty');
+      this.scheduleList.append(empty);
+    }
+    // The count names the jobs whose latest record waits for the user.
+    const waiting = rows.filter((row) => row.event.state === 'pending').length;
+    this.scheduleCount.textContent = translateMessage(
+      'tasks',
+      waiting === 0 ? 'jobNoneWaiting' : waiting === 1 ? 'jobWaitingOne' : 'jobWaitingCount',
+      { count: String(waiting) },
+    );
   }
 
   /**

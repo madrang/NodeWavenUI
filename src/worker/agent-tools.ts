@@ -15,7 +15,14 @@ import { COMMAND_TOOL_DEFINITIONS } from '../shared/command-tool.js';
 import { WINDOW_TOOL_DEFINITIONS, type McpToolResult } from '../shared/window-tools.js';
 import { harnessFolderListing, KNOWN_PATHS_URI, knownPathsDocument, readHarnessDoc } from '../shared/harness-docs.js';
 import { readTextFile } from './node-file-system.js';
-import { createFileTools, type FileToolDeps } from './file-tools.js';
+import {
+  checkRead,
+  createFileTools,
+  inWorkspace,
+  resolveWorkspacePath,
+  type AgentToolDepsCheck,
+  type FileToolDeps,
+} from './file-tools.js';
 import { createTasksTool, type TaskToolDeps } from './task-tools.js';
 import type { PatchStore } from './patch-store.js';
 
@@ -76,8 +83,12 @@ export interface AgentToolDeps {
   /** Runs one window or command tool in the main process as the agent principal. The source names
    * the chat whose turn sent the call, so the permission card lands in that chat's tab. */
   readonly runWindowTool: (name: string, args: Record<string, unknown>, source: string) => Promise<McpToolResult>;
-  /** The absolute path of the workspace directory. `read` serves file URIs inside it only. */
+  /** The absolute path of the workspace directory: the root of the workspace-relative known paths,
+   * and the folder the config guard reads. */
   readonly workspacePath: string;
+  /** The absolute path of the working folder of the chat: a relative path joins it, and a `run`
+   * call starts there. The work path of the task the chat runs, else the workspace directory. */
+  readonly workPath: string;
   /** The storage sharing of the workspace. `read` serves the storages shared read-only. */
   readonly storageShares: AgentStorageShares;
   /** Reads the permission rules, so the tool rules decide the ask, allow, and disable states. */
@@ -106,28 +117,31 @@ async function readWorkspaceFile(path: string): Promise<string> {
   return text;
 }
 
-/** Reads one file URI, after the permission pipeline allows the path. An allow rule on the read tool
- * preauthorizes the check, so it prompts no more, but a deny rule still blocks the file. */
+/** Reads one file URI. The path resolves and passes the read gate of the `files` tool, so the known
+ * paths and the config guard decide it the same way. An allow rule on the read tool preauthorizes
+ * the pipeline check, so it prompts no more, but a deny rule still blocks the file. */
 async function readFileUri(uri: string, deps: AgentToolDeps, preauthorized: boolean): Promise<string> {
   let decoded: string;
   try {
-    decoded = decodeURIComponent(new URL(uri).pathname);
+    // A file URI writes a Windows drive after a slash, which the path of the host does not.
+    decoded = decodeURIComponent(new URL(uri).pathname).replace(/^\/(?=[A-Za-z]:\/)/, '');
   } catch {
     throw new Error(`The URI ${uri} is not a valid file URI.`);
   }
-  const root = deps.workspacePath.replace(/[\\/]+$/, '');
-  if (decoded !== root && !decoded.startsWith(`${root}/`)) {
-    throw new Error(`The file ${decoded} lies outside the workspace ${root}. The read tool serves workspace files only.`);
-  }
-  await deps.gate.check(
-    'agent',
-    'read',
-    { kind: 'file', path: decoded },
-    `file ${decoded}`,
-    deps.source,
-    preauthorized,
+  const path = await resolveWorkspacePath(decoded, deps.workPath);
+  // The allow rule of the read tool covers the files of the workspace only. Outside the workspace
+  // a known path reads free, and any other path asks one card.
+  const inside = await inWorkspace(deps, path);
+  const gate: AgentToolDepsCheck = {
+    check: (principal, action, target, detail, source) =>
+      deps.gate.check(principal, action, target, detail, source, preauthorized && inside),
+  };
+  await checkRead(
+    { check: gate, workspacePath: deps.workspacePath, pathRules: deps.pathRules, source: deps.source },
+    path,
+    `file ${path}`,
   );
-  return readWorkspaceFile(decoded);
+  return readWorkspaceFile(path);
 }
 
 /** Reads one storage URI. The storage sharing settings carry the grant, so no request card shows. */
@@ -148,7 +162,7 @@ export function createReadTool(deps: AgentToolDeps): AgentTool {
   return {
     name: 'read',
     description:
-      'Reads one URI. harness:///nodewavenui/overview.md starts the app documentation, harness:///nodewavenui/known-paths.md lists the registered path rules, and a harness folder URI with its trailing slash lists its documents and subfolders, file:// reads a workspace file and asks on first use, storage://<storageId>/<key> reads a storage the user shared read-only, and any other scheme goes to the MCP server that lists the resource. See harness:///nodewavenui/read-uris.md.',
+      'Reads one URI. harness:///nodewavenui/overview.md starts the app documentation, harness:///nodewavenui/known-paths.md lists the registered path rules, and a harness folder URI with its trailing slash lists its documents and subfolders, file:// reads one file under the known paths rules the way the files tool does, storage://<storageId>/<key> reads a storage the user shared read-only, and any other scheme goes to the MCP server that lists the resource. See harness:///nodewavenui/read-uris.md.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -188,7 +202,7 @@ export function createReadTool(deps: AgentToolDeps): AgentTool {
 
 /** Builds one window or command tool of the chat agent: the shared definition wrapped over the
  * call into the main process. The main process runs it as the agent principal and attributes its
- * permission check to the source. */
+ * permission check to the source. A tool with a default cwd sends it when the call names none. */
 function createWindowTool(
   definition: {
     readonly name: string;
@@ -197,13 +211,15 @@ function createWindowTool(
   },
   source: string,
   run: AgentToolDeps['runWindowTool'],
+  defaultCwd?: string,
 ): AgentTool {
   return {
     name: definition.name,
     description: definition.description,
     inputSchema: definition.inputSchema,
     run: async (args) => {
-      const result = await run(definition.name, args, source);
+      const callArgs = defaultCwd && typeof args['cwd'] !== 'string' ? { ...args, cwd: defaultCwd } : args;
+      const result = await run(definition.name, callArgs, source);
       if (!result || typeof result !== 'object') {
         throw new Error(`The tool "${definition.name}" returned no result.`);
       }
@@ -250,6 +266,7 @@ export function availableAgentTools(deps: AgentToolDeps): readonly AgentTool[] {
   const fileDeps: FileToolDeps = {
     check: deps.gate,
     workspacePath: deps.workspacePath,
+    workPath: deps.workPath,
     chatId: deps.chatId,
     sessionFileId: deps.sessionFileId,
     source: deps.source,
@@ -263,7 +280,9 @@ export function availableAgentTools(deps: AgentToolDeps): readonly AgentTool[] {
   }
   // The chat agent carries the same window and command tools the MCP host serves, acting as the agent principal.
   for (const definition of [...WINDOW_TOOL_DEFINITIONS, ...COMMAND_TOOL_DEFINITIONS]) {
-    tools.push(createWindowTool(definition, deps.source, deps.runWindowTool));
+    // A run call that names no cwd starts in the working folder of the chat.
+    const defaultCwd = definition.name === 'run' ? deps.workPath : undefined;
+    tools.push(createWindowTool(definition, deps.source, deps.runWindowTool, defaultCwd));
   }
   for (const native of deps.mcpClients.nativeTools()) {
     tools.push({

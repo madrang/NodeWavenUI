@@ -55,6 +55,39 @@
   color: var(--text);
 }
 
+/* The schedule row of the create form shares the row of the caps: the kind picker, then the fields
+   of the picked kind. The weekday boxes of a daily schedule wrap under them. */
+.task-create-schedule {
+  flex-wrap: wrap;
+}
+
+.task-create-schedule-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+  flex-basis: 100%;
+}
+
+.task-create-schedule-days[hidden] {
+  display: none;
+}
+
+.task-create-schedule-day {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* The two submits of the create form sit at the right: the draft, and the job of a picked schedule. */
+.task-create-submits {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
 /* The priority of a record that sits off the default, beside its status. */
 .task-board-priority {
   color: var(--muted);
@@ -306,6 +339,12 @@ select.task-board-status {
 
 /* The category of one card, beside the title. */
 .task-board-category {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* The work folder of one card, beside the category. */
+.task-board-workpath {
   color: var(--muted);
   font-size: 11px;
 }

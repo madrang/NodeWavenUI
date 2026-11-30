@@ -10,12 +10,13 @@
  * `name` action of the `tasks` tool.
  */
 
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { AgentTool, AgentToolOutput } from './agent-tools.js';
 import { patchCounts, patchWaitsForReview, type PatchRecord } from './patch-store.js';
 import { matchPathRule, type PathRule } from '../shared/permissions.js';
 import { isWorkspaceConfigPath } from '../shared/workspace.js';
 import { applyPatch } from 'diff';
-import { joinPath, listDirectoryNames, readTextFile, statPath } from './node-file-system.js';
+import { joinPath, listDirectoryNames, readTextFile, realPath, statPath } from './node-file-system.js';
 
 /** The patch store surface the file tools need: the store of the worker core. */
 export interface PatchProposeStore {
@@ -34,8 +35,12 @@ export interface PatchProposeStore {
 export interface FileToolDeps {
   /** The permission check of the workspace. Reads run through it. */
   readonly check: AgentToolDepsCheck;
-  /** The absolute path of the workspace directory. Every path serves inside it only. */
+  /** The absolute path of the workspace directory: the base of the workspace-relative known paths,
+   * and the folder the config guard reads. */
   readonly workspacePath: string;
+  /** The absolute path of the working folder of the chat: a relative path joins it. The work path
+   * of the task the chat runs, else the workspace directory. */
+  readonly workPath: string;
   /** The numeric id of the chat whose turn runs the tool, for the read gate and the patch records. */
   readonly chatId: number;
   /** The session file id of that chat, the identity that survives restores, so the overlay and
@@ -53,6 +58,11 @@ export interface FileToolDeps {
 export interface AgentToolDepsCheck {
   check(principal: 'agent', action: string, target: { kind: 'file'; path: string }, detail: string, source?: string | null): Promise<void>;
 }
+
+/** What one agent read needs to decide the access of a path: the workspace root, the known paths,
+ * the permission pipeline, and the source its requests attribute to. The `files` tool and the
+ * `read` tool share the gate. */
+export type ReadGateDeps = Pick<FileToolDeps, 'check' | 'workspacePath' | 'pathRules' | 'source'>;
 
 /** The paths each chat read through the files tool. One write on an existing path needs its read first. */
 const readPaths = new Map<number, Set<string>>();
@@ -76,10 +86,49 @@ function requireString(args: Record<string, unknown>, name: string): string {
   return value;
 }
 
-/** Resolves one path argument: an absolute path stays as given, a relative one joins the workspace root. */
-function resolveWorkspacePath(raw: string, workspacePath: string): string {
-  const root = workspacePath.replace(/[\\/]+$/, '');
-  return raw.startsWith('/') ? raw : joinPath(root, raw);
+/** The real spelling of one workspace root, read once per tool set. */
+const realRoots = new WeakMap<Pick<ReadGateDeps, 'workspacePath'>, Promise<string>>();
+
+/**
+ * Reads the workspace root through its real path. A root that sits under a symlink then matches
+ * the paths the tools resolve. The first call reads it, and the tool set keeps the answer.
+ *
+ * @param deps The read gate dependencies, which name the workspace root.
+ * @returns The real path of the root, or the root as given when its real path does not read.
+ */
+function realRoot(deps: Pick<ReadGateDeps, 'workspacePath'>): Promise<string> {
+  let root = realRoots.get(deps);
+  if (!root) {
+    root = realPath(deps.workspacePath);
+    realRoots.set(deps, root);
+  }
+  return root;
+}
+
+/**
+ * True when one resolved path is the workspace root or sits under it.
+ *
+ * @param deps The read gate dependencies, which name the workspace root.
+ * @param path The resolved absolute path.
+ * @returns True inside the workspace.
+ */
+export async function inWorkspace(deps: Pick<ReadGateDeps, 'workspacePath'>, path: string): Promise<boolean> {
+  const relativePath = relative(await realRoot(deps), path);
+  return relativePath === '' || (relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath));
+}
+
+/**
+ * Resolves one path argument to the absolute path the tools check and read: a relative one joins
+ * the working folder, `.` and `..` fold, and a symlink takes the spelling of its target. Thus the
+ * path the rules match is the path the fs reads, and `..` never carries a path out of an allowed
+ * folder under its name.
+ *
+ * @param raw The path argument of the tool call.
+ * @param workPath The absolute path of the working folder of the chat.
+ * @returns The resolved absolute path.
+ */
+export async function resolveWorkspacePath(raw: string, workPath: string): Promise<string> {
+  return realPath(resolve(workPath, raw));
 }
 
 /** True when text holds a null byte, so it reads as binary rather than text. */
@@ -88,19 +137,27 @@ function looksBinary(text: string): boolean {
 }
 
 /**
- * Runs the read permission of one path. A known path decides alone: deny refuses, allow and
- * ask-write read free, ask keeps the request card. A config file without a rule refuses at
- * once. Every other path without a rule asks through the pipeline.
+ * Runs the read permission of one path for the `files` tool and the `read` tool. A known path
+ * decides alone: deny refuses, allow and ask-write read free, ask keeps the request card. A config
+ * file without a rule refuses at once. Every other path without a rule asks through the pipeline.
+ *
+ * @param deps The read gate dependencies.
+ * @param path The resolved absolute path of the file or folder.
+ * @param detail The detail the request card shows.
  */
-async function checkRead(deps: FileToolDeps, path: string, detail: string): Promise<void> {
-  const rule = matchPathRule(deps.pathRules(), path, deps.workspacePath);
+export async function checkRead(deps: ReadGateDeps, path: string, detail: string): Promise<void> {
+  const root = await realRoot(deps);
+  const rule = matchPathRule(deps.pathRules(), path, root);
   if (rule?.mode === 'deny') {
-    throw new Error(`The known path "${rule.path}" denies every agent access.`);
+    throw new Error(
+      `The known path "${rule.path}" denies every agent access. Do not reach the path another way. ` +
+        'Ask the operator to change the known path if the task needs it.',
+    );
   }
   if (rule?.mode === 'allow' || rule?.mode === 'ask-write') {
     return;
   }
-  if (!rule && isWorkspaceConfigPath(path, deps.workspacePath)) {
+  if (!rule && isWorkspaceConfigPath(path, root)) {
     throw new Error(`The path ${path} holds workspace configuration, so the agent reads it never. Add a known path rule to open it.`);
   }
   await deps.check.check('agent', 'read', { kind: 'file', path }, detail, deps.source);
@@ -108,9 +165,10 @@ async function checkRead(deps: FileToolDeps, path: string, detail: string): Prom
 
 /** True when one path refuses the agent without a request card: a deny rule, or a config file
  * without a rule. The grep walk skips these paths instead of failing the whole scan. */
-function pathRefused(deps: FileToolDeps, path: string): boolean {
-  const rule = matchPathRule(deps.pathRules(), path, deps.workspacePath);
-  return rule?.mode === 'deny' || (!rule && isWorkspaceConfigPath(path, deps.workspacePath));
+async function pathRefused(deps: ReadGateDeps, path: string): Promise<boolean> {
+  const root = await realRoot(deps);
+  const rule = matchPathRule(deps.pathRules(), path, root);
+  return rule?.mode === 'deny' || (!rule && isWorkspaceConfigPath(path, root));
 }
 
 /**
@@ -186,7 +244,7 @@ function createFilesTool(deps: FileToolDeps): AgentTool {
   return {
     name: 'files',
     description:
-      'Reads and discovers files. A relative path joins the workspace root and an absolute path reads as given. action read returns the whole file or one line range, action grep scans a regular expression over a path subtree, and action list returns one directory level. Every read answers from the file with this chat\'s pending patches applied, so a write reads back as if it landed. Every read without a known path asks one card, a known path can grant or refuse it, and the workspace config files (the marker, the settings file, the remote certificate folder) refuse until a known path rule opens them.',
+      'Reads and discovers files. A relative path joins the working folder of the chat and an absolute path reads as given. action read returns the whole file or one line range, action grep scans a regular expression over a path subtree, and action list returns one directory level. Every read answers from the file with this chat\'s pending patches applied, so a write reads back as if it landed. Every read without a known path asks one card, a known path can grant or refuse it, and the workspace config files (the marker, the settings file, the remote certificate folder) refuse until a known path rule opens them.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -203,7 +261,7 @@ function createFilesTool(deps: FileToolDeps): AgentTool {
     run: async (args): Promise<AgentToolOutput> => {
       const action = args['action'] === 'grep' || args['action'] === 'list' ? args['action'] : 'read';
       const rawPath = requireString(args, 'path');
-      const path = resolveWorkspacePath(rawPath, deps.workspacePath);
+      const path = await resolveWorkspacePath(rawPath, deps.workPath);
       if (action === 'list') {
         return { text: await runList(deps, path) };
       }
@@ -284,6 +342,9 @@ async function runGrep(
   const cap = typeof args['maxResults'] === 'number' && args['maxResults'] >= 1 ? Math.floor(args['maxResults']) : 200;
   const rows: string[] = [];
   let truncated = false;
+  // The folders the scan entered, by real path. A symlink cycle resolves an entry back to one of
+  // them, so the scan skips the entry and ends.
+  const entered = new Set<string>([path]);
   const walk = async (directory: string): Promise<void> => {
     if (truncated) {
       return;
@@ -296,13 +357,18 @@ async function runGrep(
       if (truncated) {
         return;
       }
-      const entry = joinPath(directory, name);
-      if (pathRefused(deps, entry)) {
+      // The entry resolves the way a read resolves, so a symlinked name takes the rule of its
+      // target: a denied folder refuses through a link too.
+      const entry = await realPath(joinPath(directory, name));
+      if (await pathRefused(deps, entry)) {
         continue;
       }
       const stat = await statPath(entry);
       if (stat?.directory) {
-        await walk(entry);
+        if (!entered.has(entry)) {
+          entered.add(entry);
+          await walk(entry);
+        }
         continue;
       }
       let text: string | null;
@@ -345,7 +411,7 @@ function createWriteTool(deps: FileToolDeps): AgentTool {
   return {
     name: 'write',
     description:
-      'Proposes file changes as unified diff patches that wait for the user review, so nothing lands on disk until the user approves: the review is the write permission, and no approval card blocks the turn. action write proposes the whole file text, action replace changes one exact text passage, and action insert adds text before or after a line. A relative path joins the workspace root and an absolute path serves as given. One chat works one rolling patch per task and file: a later write on the same waiting file refreshes its patch, and every change builds on the file as the pending patch leaves it, so consecutive writes stack. A write on an existing file the chat never read refuses, a known deny path refuses every write, and the workspace config files refuse until a known path rule opens them. Binary files answer with a not-implemented denial.',
+      'Proposes file changes as unified diff patches that wait for the user review, so nothing lands on disk until the user approves: the review is the write permission, and no approval card blocks the turn. action write proposes the whole file text, action replace changes one exact text passage, and action insert adds text before or after a line. A relative path joins the working folder of the chat and an absolute path serves as given. One chat works one rolling patch per task and file: a later write on the same waiting file refreshes its patch, and every change builds on the file as the pending patch leaves it, so consecutive writes stack. A write on an existing file the chat never read refuses, a known deny path refuses every write, and the workspace config files refuse until a known path rule opens them. Binary files answer with a not-implemented denial.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -364,12 +430,16 @@ function createWriteTool(deps: FileToolDeps): AgentTool {
     run: async (args): Promise<AgentToolOutput> => {
       const action = args['action'] === 'replace' || args['action'] === 'insert' ? args['action'] : 'write';
       const rawPath = requireString(args, 'path');
-      const path = resolveWorkspacePath(rawPath, deps.workspacePath);
-      const rule = matchPathRule(deps.pathRules(), path, deps.workspacePath);
+      const path = await resolveWorkspacePath(rawPath, deps.workPath);
+      const root = await realRoot(deps);
+      const rule = matchPathRule(deps.pathRules(), path, root);
       if (rule?.mode === 'deny') {
-        throw new Error(`The known path "${rule.path}" denies every agent write.`);
+        throw new Error(
+          `The known path "${rule.path}" denies every agent write. Do not reach the path another way. ` +
+            'Ask the operator to change the known path if the task needs it.',
+        );
       }
-      if (!rule && isWorkspaceConfigPath(path, deps.workspacePath)) {
+      if (!rule && isWorkspaceConfigPath(path, root)) {
         throw new Error(`The path ${path} holds workspace configuration, so the agent never changes it. Add a known path rule to open it.`);
       }
       const exists = (await statPath(path)) !== null;

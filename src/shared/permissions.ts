@@ -3,6 +3,8 @@
  * Every guarded call in the app runs through this model. The ranking is enforced in code, and rules can only restrict further.
  */
 
+import { isAbsolutePath, workspacePathSegments } from './workspace.js';
+
 /** The actors the permission model knows. The level orders them. */
 export type PrincipalKind = 'user' | 'plugin' | 'mcp' | 'agent';
 
@@ -47,11 +49,12 @@ export type PathRuleMode = 'allow' | 'ask-write' | 'ask' | 'deny';
 /** The modes one stored path rule may carry. */
 export const PATH_RULE_MODES: readonly PathRuleMode[] = ['allow', 'ask-write', 'ask', 'deny'];
 
-/** One known path of the workspace and the agent access it grants or refuses. */
+/** One known path and the agent access it grants or refuses. */
 export interface PathRule {
-  /** The workspace-relative folder or file path, normalized without leading or trailing slashes. */
+  /** The folder or file path, absolute or relative to the workspace root, without a trailing
+   * separator. A relative `.` is the root rule and covers the whole workspace. */
   readonly path: string;
-  /** The name of the path, for the settings list and the agent resource. Empty means unnamed. */
+  /** The name of the path, for the settings list, the agent resource, and the work path of a task. Empty means unnamed. */
   readonly name: string;
   /** The access mode of the path. */
   readonly mode: PathRuleMode;
@@ -62,14 +65,11 @@ function isPathRuleMode(value: unknown): value is PathRuleMode {
   return value === 'allow' || value === 'ask-write' || value === 'ask' || value === 'deny';
 }
 
-/** Normalizes one rule path or workspace path to comparable segments. The root reads as none. */
-function pathSegments(path: string): readonly string[] {
-  return path.split('/').filter((segment) => segment.length > 0 && segment !== '.');
-}
-
 /**
- * Reads the rule of the longest matching path. A folder rule covers everything below it, and the
- * root rule covers the whole workspace. Later entries win an equal-length tie.
+ * Reads the rule of the longest matching path. A rule path is absolute, or it hangs under the
+ * workspace root, and a folder rule covers everything below it. Later entries win an equal-length
+ * tie. Every path compares as normalized segments, so a `..` segment never carries a path out of
+ * the folder its name starts with.
  *
  * @param rules The stored path rules.
  * @param absolutePath The absolute path the agent reaches for.
@@ -81,15 +81,15 @@ export function matchPathRule(
   absolutePath: string,
   workspaceRoot: string,
 ): PathRule | null {
-  const root = workspaceRoot.replace(/[\\/]+$/, '');
-  if (absolutePath !== root && !absolutePath.startsWith(`${root}/`)) {
+  if (!isAbsolutePath(absolutePath)) {
     return null;
   }
-  const segments = pathSegments(absolutePath === root ? '' : absolutePath.slice(root.length + 1));
+  const segments = workspacePathSegments(absolutePath);
   let match: PathRule | null = null;
   let matchLength = -1;
   for (const rule of rules) {
-    const ruleSegments = pathSegments(rule.path);
+    // A relative rule path hangs under the workspace root, so an empty path is the root rule.
+    const ruleSegments = workspacePathSegments(isAbsolutePath(rule.path) ? rule.path : `${workspaceRoot}/${rule.path}`);
     if (ruleSegments.length > segments.length) {
       continue;
     }
@@ -167,7 +167,7 @@ export interface PermissionRule {
   readonly urlPrefix?: string;
   /** Storage rules: match keys that start with this prefix. Undefined matches every key. */
   readonly keyPrefix?: string;
-  /** File rules: match paths that start with this prefix. Undefined matches every path. */
+  /** File rules: match the path itself and the paths under it. Command rules: match the whole command line. Undefined matches every path or command. */
   readonly pathPrefix?: string;
   /** The selected actions, or `*` for every action. */
   readonly actions: readonly string[] | '*';
@@ -267,13 +267,16 @@ function ruleMatchesTarget(
     if (rule.resource !== 'file') {
       return false;
     }
-    return rule.pathPrefix === undefined || target.path.startsWith(rule.pathPrefix);
+    // A path prefix stops at a separator, so a rule for /a/readme never covers /a/readme.secret.
+    return rule.pathPrefix === undefined || target.path === rule.pathPrefix || target.path.startsWith(`${rule.pathPrefix}/`);
   }
   if (target.kind === 'command') {
     if (rule.resource !== 'command') {
       return false;
     }
-    return rule.pathPrefix === undefined || target.command.startsWith(rule.pathPrefix);
+    // A command rule matches the whole command line. A text prefix would let a later stage ride
+    // on it, as `npm test; rm -rf ~` rides on `npm test`.
+    return rule.pathPrefix === undefined || target.command === rule.pathPrefix;
   }
   if (target.kind === 'tool') {
     if (rule.resource !== 'tool') {

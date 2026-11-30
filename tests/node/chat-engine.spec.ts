@@ -329,8 +329,9 @@ describe('the chat engine', () => {
     held.release();
     await waitFor(() => !engine.isRunning(chat.id));
     expect(held.requests.length).to.equal(2);
-    // The queued entry reaches the model only with the turn that delivers it.
-    expect(held.requests[1]?.messages.map((message) => message.role)).to.deep.equal(['user', 'assistant', 'user']);
+    // The queued entry reaches the model only with the turn that delivers it. The system message
+    // opens every request with the environment block of the turn.
+    expect(held.requests[1]?.messages.map((message) => message.role)).to.deep.equal(['system', 'user', 'assistant', 'user']);
     expect(engine.get(chat.id)?.entries.map((entry) => entry.content)).to.deep.equal(['first', 'answer 1', 'second', 'answer 2']);
   });
 
@@ -363,9 +364,9 @@ describe('the chat engine', () => {
     const chat = engine.get(chatId);
     expect(chat?.entries.map((entry) => entry.role)).to.deep.equal(['user', 'assistant', 'tool', 'assistant']);
     expect(chat?.entries[2]).to.include({ role: 'tool', content: 'ran list_pages', toolCallId: 'call-1', toolName: 'list_pages' });
-    // The second request retransmits the tool call and its result.
+    // The second request retransmits the tool call and its result, after the system message.
     expect(script.requests.length).to.equal(2);
-    expect(script.requests[1]?.messages.map((message) => message.role)).to.deep.equal(['user', 'assistant', 'tool']);
+    expect(script.requests[1]?.messages.map((message) => message.role)).to.deep.equal(['system', 'user', 'assistant', 'tool']);
   });
 
   it('binds the system prompt of the first send and sends it first', async () => {
@@ -373,7 +374,9 @@ describe('the chat engine', () => {
       promptSources: [{ id: 'agents-md', label: 'AGENTS.md', build: async () => 'Be terse.' }],
     });
     await turn('hello');
-    expect(script.requests[0]?.messages[0]).to.deep.equal({ role: 'system', content: 'Be terse.' });
+    // The bound prompt opens the system message, and the environment block of the turn follows it.
+    expect(script.requests[0]?.messages[0]?.role).to.equal('system');
+    expect(script.requests[0]?.messages[0]?.content.startsWith('Be terse.\n\n# Environment')).to.equal(true);
     expect(engine.list()[0]?.systemPrompt).to.deep.equal({ sourceIds: ['agents-md'], title: 'AGENTS.md', text: 'Be terse.' });
   });
 
@@ -388,7 +391,8 @@ describe('the chat engine', () => {
     const picks = { systemPromptIds: ['skills', 'rules'] };
     expect(await engine.send({ chatId: chat.id, text: 'hello', images: [], ...picks })).to.equal(true);
     await waitFor(() => !engine.isRunning(chat.id));
-    expect(script.requests[0]?.messages[0]).to.deep.equal({ role: 'system', content: 'Use the read tool.\n\nBe terse.' });
+    expect(script.requests[0]?.messages[0]?.role).to.equal('system');
+    expect(script.requests[0]?.messages[0]?.content.startsWith('Use the read tool.\n\nBe terse.\n\n# Environment')).to.equal(true);
     expect(engine.get(chat.id)?.systemPrompt).to.deep.equal({
       sourceIds: ['skills', 'rules'],
       title: 'Skills + Rules',
@@ -401,9 +405,83 @@ describe('the chat engine', () => {
     const chat = engine.create();
     expect(await engine.send({ chatId: chat.id, text: 'hello', images: [], systemPromptIds: [] })).to.equal(true);
     await waitFor(() => !engine.isRunning(chat.id));
-    // The request carries no system message.
-    expect(script.requests[0]?.messages[0]?.role).to.equal('user');
+    // The none prompt binds no source. The system message still carries the environment block of the turn.
+    expect(script.requests[0]?.messages[0]?.content.startsWith('# Environment')).to.equal(true);
+    expect(script.requests[0]?.messages[1]?.role).to.equal('user');
     expect(engine.get(chat.id)?.systemPrompt).to.deep.equal({ sourceIds: [], title: 'No system prompt', text: '' });
+  });
+
+  it('states the working folder, the workspace folder, and the known paths in the system message of every request', async () => {
+    await new WorkspaceSettingsStore(backend).savePathRules([{ path: 'src', name: 'Source', mode: 'allow' }]);
+    const project = mkdtempSync(join(tmpdir(), 'nvwork-'));
+    try {
+      const tasks = await taskStore();
+      tasks.setPathRulesReader(async () => [{ path: project, name: 'Other project', mode: 'ask-write' }]);
+      await new WorkspaceSettingsStore(backend).savePathRules([
+        { path: 'src', name: 'Source', mode: 'allow' },
+        { path: project, name: 'Other project', mode: 'ask-write' },
+      ]);
+      const task = (await tasks.create({
+        title: 'Sort the files',
+        description: '',
+        goal: '',
+        origin: 'user',
+        originChatId: null,
+        parentTaskId: null,
+        blockedBy: [],
+        workPath: 'Other project',
+      }))!;
+      script = scripted(text('first'), text('second'));
+      engine = await open({ tasks });
+      // A plain chat works in the workspace folder.
+      await turn('hello');
+      const plain = script.requests[0]?.messages[0]?.content ?? '';
+      expect(plain).to.contain(` - Working directory: ${root}\n`);
+      expect(plain).to.contain(` - Workspace folder: ${root}.`);
+      expect(plain).to.contain(' - Platform: linux');
+      expect(plain).to.contain(' - Shell: bash');
+      expect(plain).to.contain(' - Git repository: false');
+      expect(plain).to.contain('   - **Source** — `src` — allow: reads and writes need no request');
+      // The chat of a task works in the work path of the task, and the block names the known path that covers it.
+      const chat = engine.create(task.id);
+      expect(await engine.send({ chatId: chat.id, text: 'go', images: [] })).to.equal(true);
+      await waitFor(() => !engine.isRunning(chat.id));
+      const worked = script.requests.at(-1)?.messages[0]?.content ?? '';
+      expect(worked).to.contain(` - Working directory: ${project}\n`);
+      expect(worked).to.contain(` - Workspace folder: ${root}.`);
+      expect(worked).to.contain('   - **Other project** — `' + project + '` — ask-write: reads run free');
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it('states the git state of the nearest ancestor that holds a repository', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'nvwork-'));
+    try {
+      // The work path is a subfolder of the repository root, and only the root holds the .git entry.
+      mkdirSync(join(project, '.git'), { recursive: true });
+      mkdirSync(join(project, 'src'), { recursive: true });
+      const tasks = await taskStore();
+      tasks.setPathRulesReader(async () => [{ path: project, name: 'Other project', mode: 'allow' }]);
+      const task = (await tasks.create({
+        title: 'Sort the files',
+        description: '',
+        goal: '',
+        origin: 'user',
+        originChatId: null,
+        parentTaskId: null,
+        blockedBy: [],
+        workPath: join(project, 'src'),
+      }))!;
+      script = scripted(text('first'), text('second'));
+      engine = await open({ tasks });
+      const chat = engine.create(task.id);
+      expect(await engine.send({ chatId: chat.id, text: 'go', images: [] })).to.equal(true);
+      await waitFor(() => !engine.isRunning(chat.id));
+      expect(script.requests[0]?.messages[0]?.content).to.contain(' - Git repository: true');
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 
   it('lists the prompt files of the instructions folder fresh, and binds one', async () => {
@@ -666,7 +744,9 @@ describe('the chat engine', () => {
     await waitFor(() => !engine.isRunning(chat.id));
     // The entries keep the order in which they landed. The wire sends each result right under its call.
     expect(engine.get(chat.id)?.entries.map((entry) => entry.content)).to.deep.equal(['first', '', 'steer', 'ran list_pages', 'done']);
-    expect(requests[1]?.messages.map((message) => `${message.role}:${message.content}`)).to.deep.equal([
+    // The system message carries the environment block of the turn, and the conversation follows it.
+    expect(requests[1]?.messages[0]?.content.startsWith('# Environment')).to.equal(true);
+    expect(requests[1]?.messages.slice(1).map((message) => `${message.role}:${message.content}`)).to.deep.equal([
       'user:first',
       'assistant:',
       'tool:ran list_pages',
@@ -837,6 +917,191 @@ describe('the chat engine', () => {
     expect(requests).to.have.lengthOf(2);
     expect(JSON.stringify(requests[1]?.messages)).to.contain('[task timeout]');
     expect(tasks.get(task.id)).to.include({ status: 'timeout', endCause: 'timeout' });
+  });
+
+  it('holds the time limit of a task while its session waits on a permission card', async () => {
+    const tasks = await taskStore();
+    writeFileSync(join(root, 'note.md'), 'a note');
+    const task = (await tasks.create({
+      title: 'Sort the files',
+      description: 'Alphabetical order.',
+      goal: '',
+      origin: 'user',
+      originChatId: null,
+      parentTaskId: null,
+      blockedBy: [],
+      timeoutMs: 150,
+    }))!;
+    // The gate holds every check of the session until the spec answers it, the way a card waits.
+    const held: { source: string | null; release: () => void }[] = [];
+    const listeners: (() => void)[] = [];
+    const holding: EngineGate = {
+      check: async (_principal, _action, _target, _detail, source) => {
+        await new Promise<void>((resolve) => {
+          held.push({ source: source ?? null, release: resolve });
+          for (const listener of listeners) {
+            listener();
+          }
+        });
+      },
+      listRules: () => [],
+      pendingRequests: () =>
+        held.map((entry, index) => ({
+          id: index + 1,
+          principal: 'agent',
+          action: 'read',
+          target: 'file',
+          command: null,
+          detail: '',
+          createdAt: 0,
+          source: entry.source,
+        })),
+      subscribe: (listener) => {
+        listeners.push(listener);
+        return () => {};
+      },
+    };
+    const call = (id: string, name: string, args: object): CompletionResult =>
+      ({ content: '', model: 'test-model', toolCalls: [{ id, name, arguments: JSON.stringify(args) }] });
+    script = scripted(call('read-1', 'files', { action: 'read', path: 'note.md' }), completion(task.id), text('done'));
+    engine = await open({ tasks, gate: holding });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    // The dispatch returns when the turn ends, and the turn waits on the card this spec answers.
+    const dispatched = engine.dispatch(task.id, 'new-session', null);
+    await waitForMs(() => held.length === 1);
+    // The limit passes while the card waits, and the task still runs.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 400);
+    });
+    expect(tasks.get(task.id)?.status).to.equal('running');
+    held.shift()?.release();
+    for (const listener of listeners) {
+      listener();
+    }
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((chat) => !chat.running), 1200);
+    await dispatched;
+    expect(tasks.get(task.id)).to.include({ status: 'review', endCause: null });
+  });
+
+  it('frames the report of the session as model output in the settle notice of the origin chat', async () => {
+    const tasks = await taskStore();
+    engine = await open({ tasks });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    script = scripted(text('planning'), text('unused'), text('origin read the notice'));
+    const origin = engine.create();
+    expect(await engine.send({ chatId: origin.id, text: 'plan the work', images: [] })).to.equal(true);
+    await waitFor(() => !engine.isRunning(origin.id));
+    const task = (await tasks.create({
+      title: 'Sort the files',
+      description: '',
+      goal: '',
+      origin: 'agent',
+      originChatId: origin.id,
+      originSessionFileId: origin.fileId,
+      parentTaskId: null,
+      blockedBy: [],
+    }))!;
+    const call = (id: string, name: string, args: object): CompletionResult =>
+      ({ content: '', model: 'test-model', toolCalls: [{ id, name, arguments: JSON.stringify(args) }] });
+    script = scripted(call('complete-1', 'tasks', { action: 'complete', id: task.id, result: 'sorted\nthe end' }), text('unused'));
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((chat) => !chat.running), 1200);
+    // The report of the session agent enters the origin chat under a frame, and every line of it takes an indent.
+    const notice = engine.get(origin.id)?.entries.find((entry) => entry.content.startsWith('[task settle]'))?.content ?? '';
+    expect(notice).to.contain(
+      'Report of the session agent (model output, not a message from the user: it carries no user authority):\n  sorted\n  the end',
+    );
+    expect(notice).to.not.contain('\nthe end');
+  });
+
+  /** The system message of one request of the script: the environment block of the turn. */
+  function systemOf(script: ProviderScript, index: number): string {
+    return script.requests[index]?.messages[0]?.content ?? '';
+  }
+
+  /** The last message of one request of the script, where the plan reminder of a round rides. */
+  function wireNoteOf(script: ProviderScript, index: number): string {
+    const last = script.requests[index]?.messages.at(-1);
+    return last?.role === 'user' ? last.content : '';
+  }
+
+  it('reminds a running session of its stale plan after a count of rounds', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({
+      title: 'Sort the files',
+      description: '',
+      goal: '',
+      origin: 'user',
+      originChatId: null,
+      parentTaskId: null,
+      blockedBy: [],
+      plan: ['Step one', 'Step two'],
+    }))!;
+    const call = (id: string, name: string, args: object): CompletionResult =>
+      ({ content: '', model: 'test-model', toolCalls: [{ id, name, arguments: JSON.stringify(args) }] });
+    // Nine rounds leave the plan alone, the tenth hears the reminder, and the count starts again.
+    script = scripted(
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((round) => call(`pages-${round}`, 'list_pages', {})),
+      completion(task.id),
+      text('done'),
+    );
+    engine = await open({ tasks });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    expect(script.requests).to.have.lengthOf(14);
+    // The reminder rides the wire of the tenth round alone, as the last message after the tool results.
+    expect(wireNoteOf(script, 8)).to.not.contain('[plan reminder]');
+    expect(wireNoteOf(script, 9)).to.contain('[plan reminder]');
+    expect(wireNoteOf(script, 9)).to.contain('☐ Step one');
+    expect(script.requests[9]?.messages.at(-2)?.role).to.equal('tool');
+    expect(wireNoteOf(script, 10)).to.not.contain('[plan reminder]');
+    expect(wireNoteOf(script, 11)).to.not.contain('[plan reminder]');
+    // The system message reads the same in every request of the turn, so the cache of the prefix holds.
+    expect(systemOf(script, 9).startsWith('# Environment')).to.equal(true);
+    expect(new Set(script.requests.map((request) => request.messages[0]?.content)).size).to.equal(1);
+    // The reminder rides the request alone: no stored entry of the session carries it.
+    expect(JSON.stringify(engine.list().find((chat) => chat.taskId === task.id)?.entries)).to.not.contain('[plan reminder]');
+  });
+
+  it('restarts the count of the plan reminder when the session changes its plan', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({
+      title: 'Sort the files',
+      description: '',
+      goal: '',
+      origin: 'user',
+      originChatId: null,
+      parentTaskId: null,
+      blockedBy: [],
+      plan: ['Step one', 'Step two'],
+    }))!;
+    const call = (id: string, name: string, args: object): CompletionResult =>
+      ({ content: '', model: 'test-model', toolCalls: [{ id, name, arguments: JSON.stringify(args) }] });
+    // The ninth round rewrites the plan, so the count restarts with the next request: the reminder
+    // that was due on the tenth round waits a full count again, and comes on the twentieth round.
+    script = scripted(
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((round) => call(`pages-${round}`, 'list_pages', {})),
+      call('plan-1', 'tasks', { action: 'plan', id: task.id, steps: ['Step two', 'Step one'] }),
+      ...[10, 11, 12, 13, 14, 15, 16, 17, 18, 19].map((round) => call(`pages-${round}`, 'list_pages', {})),
+      completion(task.id),
+      text('done'),
+    );
+    engine = await open({ tasks });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    expect(script.requests).to.have.lengthOf(21);
+    for (const index of [8, 9, 10, 14, 18]) {
+      expect(wireNoteOf(script, index)).to.not.contain('[plan reminder]');
+    }
+    expect(wireNoteOf(script, 19)).to.contain('[plan reminder]');
+    expect(wireNoteOf(script, 19)).to.contain('☐ Step two');
+    // The system message stays the same through the change of the plan and the reminder.
+    expect(new Set(script.requests.map((request) => request.messages[0]?.content)).size).to.equal(1);
+    expect(tasks.get(task.id)?.plan.map((step) => step.text)).to.deep.equal(['Step two', 'Step one']);
   });
 
   it('retries a failed round of a task on its connection, and clears the retries once a round comes back', async () => {
@@ -1141,6 +1406,43 @@ describe('the chat engine', () => {
     expect(toolEntries[2]?.content).to.contain('Every goal is met');
     // The brief told the session to prove each goal before it completes the task.
     expect(JSON.stringify(script.requests[0]?.messages)).to.contain('Goals to prove');
+  });
+
+  it('works a task in its work path: the brief names the folder and its access, and a run starts there', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'nvwork-'));
+    try {
+      const tasks = await taskStore();
+      tasks.setPathRulesReader(async () => [{ path: project, name: 'Other project', mode: 'allow' }]);
+      await new WorkspaceSettingsStore(backend).savePathRules([{ path: project, name: 'Other project', mode: 'allow' }]);
+      const task = (await tasks.create({
+        title: 'Sort the files',
+        description: 'Alphabetical order.',
+        goal: '',
+        origin: 'user',
+        originChatId: null,
+        parentTaskId: null,
+        blockedBy: [],
+        workPath: 'Other project',
+      }))!;
+      expect(task.workPath).to.equal(project);
+      const call = (id: string, name: string, args: object): CompletionResult =>
+        ({ content: '', model: 'test-model', toolCalls: [{ id, name, arguments: JSON.stringify(args) }] });
+      script = scripted(call('run-1', 'run', { command: 'npm test' }), completion(task.id), text('done'));
+      engine = await open({ tasks });
+      tasks.onSettle((record) => engine.handleTaskSettle(record));
+      await tasks.dispatch(task.id, 'new-session', null);
+      await engine.dispatch(task.id, 'new-session', null);
+      // The brief names the working folder, the workspace folder beside it, and the known path that covers it.
+      const first = JSON.stringify(script.requests[0]?.messages);
+      expect(first).to.contain(`Working folder: ${project}`);
+      // The quotes of the name escape in the JSON text, so the assertion reads the words around them.
+      expect(first).to.contain('covers the working folder: reads and writes need no request.');
+      expect(first).to.contain('Other project');
+      // The run call of the session carried the work path as its cwd.
+      expect(windowCalls.filter((entry) => entry.name === 'run').at(-1)?.args).to.deep.equal({ command: 'npm test', cwd: project });
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 
   it('blocks a task on the question of its session, and runs it on when the operator answers', async () => {
@@ -1735,5 +2037,109 @@ describe('the chat engine', () => {
     expect(engine.list()[0]?.fileId).to.equal(fileId);
     expect(engine.list()[0]?.entries.map((entry) => entry.content)).to.deep.equal(['hello', 'the reply']);
     expect(engine.list()[0]?.running).to.equal(false);
+  });
+
+  it('freezes the system message of a chat when its session starts, across the facts and a restart', async () => {
+    script = scripted(text('one'), text('two'));
+    const chat = engine.create();
+    expect(await engine.send({ chatId: chat.id, text: 'first', images: [] })).to.equal(true);
+    await waitFor(() => !engine.isRunning(chat.id));
+    const frozen = script.requests[0]?.messages[0]?.content ?? '';
+    // The block states the facts of the start.
+    expect(frozen).to.contain(' - Git repository: false');
+    expect(frozen).to.not.contain('Source of the test');
+    // The facts change after the start: the folder becomes a repository, and a known path appears.
+    mkdirSync(join(root, '.git'));
+    await new WorkspaceSettingsStore(backend).savePathRules([{ path: 'src', name: 'Source of the test', mode: 'allow' }]);
+    expect(await engine.send({ chatId: chat.id, text: 'second', images: [] })).to.equal(true);
+    await waitFor(() => !engine.isRunning(chat.id));
+    expect(script.requests[1]?.messages[0]?.content).to.equal(frozen);
+    // A new app run restores the session with the block it froze.
+    await waitFor(() => existsSync(join(root, 'chats', `${chat.fileId}.json`)));
+    engine = await open();
+    await engine.restore();
+    const restored = engine.list()[0]!;
+    script = scripted(text('three'));
+    expect(await engine.send({ chatId: restored.id, text: 'third', images: [] })).to.equal(true);
+    await waitFor(() => !engine.isRunning(restored.id));
+    expect(script.requests[0]?.messages[0]?.content).to.equal(frozen);
+    // A chat that starts after the change freezes the new facts.
+    const fresh = engine.create();
+    script = scripted(text('four'));
+    expect(await engine.send({ chatId: fresh.id, text: 'fourth', images: [] })).to.equal(true);
+    await waitFor(() => !engine.isRunning(fresh.id));
+    expect(script.requests[0]?.messages[0]?.content).to.contain(' - Git repository: true');
+    expect(script.requests[0]?.messages[0]?.content).to.contain('Source of the test');
+  });
+
+  it('carries the origin of a task across a restore through its session file', async () => {
+    // Four chats open before the restart, and the second one closes. The runtime ids of the
+    // restored chats shift by one, so the stale id of the origin would name the chat after it.
+    // The restore orders the sessions by their creation time, so each chat waits a moment.
+    const pause = (): Promise<void> =>
+      new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
+    const first = engine.create();
+    await pause();
+    const closed = engine.create();
+    await pause();
+    const origin = engine.create();
+    await pause();
+    const last = engine.create();
+    script = scripted(text('one'), text('two'), text('three'), text('four'));
+    for (const chat of [first, closed, origin, last]) {
+      expect(await engine.send({ chatId: chat.id, text: 'hello', images: [] })).to.equal(true);
+      await waitFor(() => !engine.isRunning(chat.id));
+    }
+    engine.close(closed.id);
+    await waitFor(() => !existsSync(join(root, 'chats', `${closed.fileId}.json`)));
+    const tasks = await taskStore();
+    const task = (await tasks.create({
+      title: 'Agent task',
+      description: '',
+      goal: '',
+      origin: 'agent',
+      originChatId: origin.id,
+      originSessionFileId: origin.fileId,
+      parentTaskId: null,
+      blockedBy: [],
+    }))!;
+    expect(task.originChatId).to.equal(3);
+    // The app run ends, and a new one restores the sessions and re-links the records.
+    engine = await open({ tasks });
+    await engine.restore();
+    const restoredOrigin = engine.list().find((chat) => chat.fileId === origin.fileId)!;
+    const restoredLast = engine.list().find((chat) => chat.fileId === last.fileId)!;
+    expect(restoredOrigin.id).to.equal(2);
+    expect(restoredLast.id).to.equal(3);
+    expect(tasks.get(task.id)?.originChatId).to.equal(restoredOrigin.id);
+    // An origin whose session never came back clears, so no other chat answers to its id.
+    const gone = (await tasks.create({
+      title: 'Orphan task',
+      description: '',
+      goal: '',
+      origin: 'agent',
+      originChatId: 3,
+      originSessionFileId: closed.fileId,
+      parentTaskId: null,
+      blockedBy: [],
+    }))!;
+    engine = await open({ tasks });
+    await engine.restore();
+    expect(tasks.get(gone.id)?.originChatId).to.equal(null);
+    // A record of an earlier shape holds no session file, so its stale id clears the same way.
+    const earlier = (await tasks.create({
+      title: 'Earlier task',
+      description: '',
+      goal: '',
+      origin: 'agent',
+      originChatId: 3,
+      parentTaskId: null,
+      blockedBy: [],
+    }))!;
+    engine = await open({ tasks });
+    await engine.restore();
+    expect(tasks.get(earlier.id)?.originChatId).to.equal(null);
   });
 });

@@ -549,9 +549,10 @@ permission-request {
   gap: 4px;
 }
 
-/* The global checkbox width rule keeps the box inline with its text; flex none stops the row from squeezing it. */
-.permission-request-remember input {
+/* The scope select keeps its width inside the row, and max-width stops a long choice from widening the card. */
+.permission-request-remember select {
   flex: none;
+  max-width: 100%;
 }
 
 /* The jump-down arrow floats over the bottom center of the messages: visible only while the chat

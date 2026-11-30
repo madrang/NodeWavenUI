@@ -851,3 +851,18 @@ body.resizing-column {
 .rail-event.live .rail-event-title {
   color: var(--muted);
 }
+
+/* A job row of the schedule panel opens the board on the record of its latest fire. A paused job,
+   or one that ended, keeps the plain text color: it settled nothing. */
+.rail-event.job {
+  cursor: pointer;
+}
+
+.rail-event.job:not(.pending):hover {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.rail-event.job.completed .rail-event-title {
+  color: var(--text);
+}
