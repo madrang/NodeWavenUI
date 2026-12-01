@@ -511,7 +511,11 @@ export interface CorePatchRecord {
 /** One task record that groups the patch proposals of one chat, the wire shape of the patch store task. */
 export interface CorePatchTask {
   readonly id: number;
+  /** The chat that owns the task. A runtime id, for display: it changes across restores. */
   readonly chatId: number;
+  /** The session file id of the chat that owns the task. The identity of the record: the open task
+   * of a chat matches through it alone. Null on old records, which never match again. */
+  readonly sessionFileId: string | null;
   readonly title: string;
   readonly description: string | null;
   readonly createdAt: string;
@@ -1037,6 +1041,7 @@ export function readPatchTaskSetPayload(
   value: unknown,
 ): {
   readonly chatId: number;
+  readonly sessionFileId: string | null;
   readonly title: string | null;
   readonly description: string | null;
   readonly amend: boolean;
@@ -1046,7 +1051,10 @@ export function readPatchTaskSetPayload(
   }
   const title = typeof value.title === 'string' ? value.title : null;
   const description = typeof value.description === 'string' ? value.description : null;
-  return { chatId: value.chatId, title, description, amend: value.amend };
+  // An empty or absent session file id reads as null: the call names no task to amend.
+  const sessionFileId =
+    typeof value.sessionFileId === 'string' && value.sessionFileId.length > 0 ? value.sessionFileId : null;
+  return { chatId: value.chatId, sessionFileId, title, description, amend: value.amend };
 }
 
 /** Reads one cap of a task payload: a whole number above zero, or null when the payload names none. */

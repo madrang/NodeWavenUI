@@ -93,11 +93,16 @@ export class PatchStore {
     return [...this.state.tasks].sort((left, right) => right.id - left.id);
   }
 
-  /** Reads the open task of one chat: the newest task without a close time, or null. */
-  openTask(chatId: number): TaskRecord | null {
+  /** Reads the open task of one chat through its session file id: the newest task without a close
+   * time, or null. The runtime chat id names no task, so a new chat takes no old one. A null id
+   * reads as none. */
+  openTask(sessionFileId: string | null): TaskRecord | null {
+    if (!sessionFileId) {
+      return null;
+    }
     let newest: TaskRecord | null = null;
     for (const task of this.state.tasks) {
-      if (task.chatId !== chatId || task.closedAt) {
+      if (task.sessionFileId !== sessionFileId || task.closedAt) {
         continue;
       }
       if (!newest || task.id > newest.id) {
@@ -108,26 +113,37 @@ export class PatchStore {
   }
 
   /** Reads the title of the open task of one chat, for the chat tab. */
-  openTaskTitle(chatId: number): string | null {
-    return this.openTask(chatId)?.title ?? null;
+  openTaskTitle(sessionFileId: string | null): string | null {
+    return this.openTask(sessionFileId)?.title ?? null;
   }
 
   /**
    * Amends the open task of one chat, or starts a new one, in the worker core.
    *
-   * @param chatId The chat that owns the task.
+   * @param chatId The chat that owns the task. A runtime id, for display.
+   * @param sessionFileId The session file id of the chat, the identity that survives restores.
    * @param title The new title. An amend call keeps the old title when it omits one.
    * @param description The new description. An amend call keeps the old one when it omits one.
    * @param amend True to change the open task, false to start a new one.
    * @returns The task record.
    */
-  async setTask(chatId: number, title: string | null, description: string | null, amend: boolean): Promise<TaskRecord> {
-    return (await this.request('patch.task.set', { chatId, title, description, amend })) as TaskRecord;
+  async setTask(
+    chatId: number,
+    sessionFileId: string | null,
+    title: string | null,
+    description: string | null,
+    amend: boolean,
+  ): Promise<TaskRecord> {
+    return (await this.request('patch.task.set', { chatId, sessionFileId, title, description, amend })) as TaskRecord;
   }
 
-  /** Closes the open task of one chat, when the approve choice forces a new task. */
-  async closeTask(chatId: number): Promise<void> {
-    await this.request('patch.task.close', { chatId });
+  /** Closes the open task of one chat in the worker core, when the approve choice forces a new
+   * task. A null session file id closes nothing. */
+  async closeTask(sessionFileId: string | null): Promise<void> {
+    if (!sessionFileId) {
+      return;
+    }
+    await this.request('patch.task.close', { sessionFileId });
   }
 
   /**

@@ -1454,6 +1454,7 @@ export class ChatEngine {
    * permission surface the dispatch action asks through. */
   private taskToolDeps(settings: TurnSettings, nativeTools: readonly McpNativeTool[], chat?: EngineChat): TaskToolDeps {
     const chatId = chat?.id ?? 0;
+    const sessionFileId = chat?.fileId ?? null;
     return {
       store: this.deps.tasks,
       templates: this.deps.templates,
@@ -1466,14 +1467,14 @@ export class ChatEngine {
         if (!amend && !title) {
           throw new Error('A new task needs a title. Pass amend true to change the open task.');
         }
-        if (amend && !this.deps.patches.openTask(chatId)) {
+        if (amend && !this.deps.patches.openTask(sessionFileId)) {
           throw new Error('No open task to amend. Start one without amend.');
         }
-        const task = await this.deps.patches.setTask(chatId, title, description, amend);
+        const task = await this.deps.patches.setTask(chatId, sessionFileId, title, description, amend);
         return amend ? `The task now reads "${task.title}".` : `The task "${task.title}" started.`;
       },
       chatId,
-      sessionFileId: chat?.fileId ?? null,
+      sessionFileId,
       // The limit of the moment the turn began, like every setting of the turn.
       workspaceAskLimit: async () => settings.askLimit,
       pendingRequests: () => this.deps.gate.pendingRequests?.() ?? [],
@@ -1739,7 +1740,7 @@ export class ChatEngine {
     }
     // The session names its work after the record, so the patches of the run group under the task
     // title and the tab reads it.
-    await this.deps.patches.setTask(chat.id, task.title, task.description, false);
+    await this.deps.patches.setTask(chat.id, chat.fileId, task.title, task.description, false);
     // A session that read the brief of this record reads it once: a record that returns to its chat
     // after a question picks up where it left off.
     const head = `[task ${task.id}] ${task.title}`;

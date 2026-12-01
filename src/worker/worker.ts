@@ -666,15 +666,15 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
         replyError(id, 'The patch.task.set call needs an open patch store and a full payload.');
         return;
       }
-      replyValue(id, await patches.setTask(call.chatId, call.title, call.description, call.amend));
+      replyValue(id, await patches.setTask(call.chatId, call.sessionFileId, call.title, call.description, call.amend));
       return;
     }
     case 'patch.task.close': {
-      if (!patches || !isRecord(payload) || typeof payload.chatId !== 'number') {
-        replyError(id, 'The patch.task.close call needs an open patch store and a chat id.');
+      if (!patches || !isRecord(payload) || typeof payload.sessionFileId !== 'string') {
+        replyError(id, 'The patch.task.close call needs an open patch store and a session file id.');
         return;
       }
-      await patches.closeTask(payload.chatId);
+      await patches.closeTask(payload.sessionFileId);
       replyValue(id, null);
       return;
     }

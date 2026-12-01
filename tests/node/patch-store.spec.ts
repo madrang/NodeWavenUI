@@ -131,23 +131,75 @@ describe('the patch store', () => {
   });
 
   it('starts, amends, and replaces tasks, and the title names the tab', async () => {
-    expect(store.openTaskTitle(7)).to.equal(null);
-    await store.setTask(7, 'Fix the build', 'The rail breaks', false);
-    expect(store.openTaskTitle(7)).to.equal('Fix the build');
-    await store.setTask(7, 'Fix the rail', null, true);
-    expect(store.openTaskTitle(7)).to.equal('Fix the rail');
-    expect(store.openTask(7)?.description).to.equal('The rail breaks');
-    await store.setTask(7, 'Second task', null, false);
-    expect(store.openTask(7)?.title).to.equal('Second task');
-    const record = await store.propose(7, null,target, '', 'proposed\n');
-    expect(record.taskId).to.equal(store.openTask(7)?.id);
+    expect(store.openTaskTitle('session-file-7')).to.equal(null);
+    await store.setTask(7, 'session-file-7', 'Fix the build', 'The rail breaks', false);
+    expect(store.openTaskTitle('session-file-7')).to.equal('Fix the build');
+    await store.setTask(7, 'session-file-7', 'Fix the rail', null, true);
+    expect(store.openTaskTitle('session-file-7')).to.equal('Fix the rail');
+    expect(store.openTask('session-file-7')?.description).to.equal('The rail breaks');
+    await store.setTask(7, 'session-file-7', 'Second task', null, false);
+    expect(store.openTask('session-file-7')?.title).to.equal('Second task');
+    const record = await store.propose(7, 'session-file-7', target, '', 'proposed\n');
+    expect(record.taskId).to.equal(store.openTask('session-file-7')?.id);
   });
 
-  it('carries the task of a chat over a reload', async () => {
-    await store.setTask(7, 'Persisted task', null, false);
+  it('carries the task of a chat over a reload, keyed on the session file id', async () => {
+    await store.setTask(7, 'session-file-7', 'Persisted task', null, false);
     const reopened = new PatchStore(root);
     await reopened.load();
-    expect(reopened.openTaskTitle(7)).to.equal('Persisted task');
+    // The restored chat runs under a new runtime id, with the same session file id.
+    expect(reopened.openTaskTitle('session-file-7')).to.equal('Persisted task');
+    const amended = await reopened.setTask(12, 'session-file-7', 'Amended task', null, true);
+    expect(amended.title).to.equal('Amended task');
+  });
+
+  it('matches the task of a chat through the session file id alone', async () => {
+    await store.setTask(7, 'session-file-7', 'Old task', null, false);
+    // A new run reuses the runtime id 7 for another chat. That chat takes no old task.
+    expect(store.openTaskTitle('session-file-8')).to.equal(null);
+    expect(store.openTask(null)).to.equal(null);
+    const record = await store.propose(7, 'session-file-8', target, '', 'proposed\n');
+    expect(record.taskId).to.equal(null);
+    await store.setTask(7, 'session-file-8', 'New task', null, false);
+    // The new task of the other chat leaves the old one open.
+    expect(store.listTasks().map((task) => [task.title, task.closedAt])).to.deep.equal([
+      ['New task', null],
+      ['Old task', null],
+    ]);
+  });
+
+  it('leaves an old record without a session file id open, and it names no chat', async () => {
+    // The shape before the field existed: the runtime id was the only identity.
+    const legacy = {
+      kind: 'task',
+      id: 1,
+      chatId: 7,
+      title: 'Legacy task',
+      description: null,
+      createdAt: new Date().toISOString(),
+      closedAt: null,
+    };
+    writeFileSync(join(root, 'patches', 'task-1.json'), JSON.stringify(legacy));
+    const reopened = new PatchStore(root);
+    await reopened.load();
+    const loaded = reopened.listTasks().find((task) => task.id === 1);
+    expect(loaded?.sessionFileId).to.equal(null);
+    expect(loaded?.closedAt).to.equal(null);
+    expect(reopened.openTaskTitle('session-file-7')).to.equal(null);
+    expect(reopened.openTask(null)).to.equal(null);
+    // The load writes nothing: the record stays as it was.
+    const stored = JSON.parse(readFileSync(join(root, 'patches', 'task-1.json'), 'utf8')) as Record<string, unknown>;
+    expect(stored.closedAt).to.equal(null);
+    expect(stored).to.not.have.property('sessionFileId');
+  });
+
+  it('closes the open task of a chat through its session file id', async () => {
+    await store.setTask(7, 'session-file-7', 'Open task', null, false);
+    await store.closeTask(null);
+    expect(store.openTaskTitle('session-file-7')).to.equal('Open task');
+    await store.closeTask('session-file-7');
+    expect(store.openTaskTitle('session-file-7')).to.equal(null);
+    expect(store.listTasks()[0]?.closedAt).to.be.a('string');
   });
 
   it('deletes one record alone, whatever its state', async () => {
@@ -163,14 +215,14 @@ describe('the patch store', () => {
   });
 
   it('clears the resolved records and keeps the waiting ones', async () => {
-    await store.setTask(7, 'Old task', null, false);
-    const applied = await store.propose(7, null,join(root, 'applied.md'), '', 'content\n');
+    await store.setTask(7, 'session-file-7', 'Old task', null, false);
+    const applied = await store.propose(7, 'session-file-7', join(root, 'applied.md'), '', 'content\n');
     await store.apply(applied.id);
-    const denied = await store.propose(7, null,join(root, 'denied.md'), '', 'no\n');
+    const denied = await store.propose(7, 'session-file-7', join(root, 'denied.md'), '', 'no\n');
     await store.deny(denied.id);
-    await store.setTask(7, 'Open task', null, false);
-    const waiting = await store.propose(7, null,join(root, 'waiting.md'), '', 'waits\n');
-    await store.propose(7, null,join(root, 'open-task.md'), '', 'rides\n');
+    await store.setTask(7, 'session-file-7', 'Open task', null, false);
+    const waiting = await store.propose(7, 'session-file-7', join(root, 'waiting.md'), '', 'waits\n');
+    await store.propose(7, 'session-file-7', join(root, 'open-task.md'), '', 'rides\n');
     await store.clearResolved();
     const states = store.listPatches().map((record) => [record.path.split('/').at(-1), record.state]);
     expect(states).to.deep.equal([

@@ -1080,8 +1080,9 @@ export class MainApp implements McpSessionSink {
       const tab = document.createElement('button');
       tab.type = 'button';
       tab.className = 'tab';
-      // The open task of the chat renames its tab, so the work reads by name.
-      tab.textContent = (chat.isMcpHostLog ? null : this.patchStore?.openTaskTitle(chat.id)) ?? chat.title;
+      // The open task of the chat renames its tab, so the work reads by name. Its session file id
+      // finds the task, so a new chat takes no old name.
+      tab.textContent = (chat.isMcpHostLog ? null : this.patchStore?.openTaskTitle(chat.fileId)) ?? chat.title;
       tab.addEventListener('click', () => {
         this.activateChat(chat.id);
       });

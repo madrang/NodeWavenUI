@@ -47,7 +47,7 @@ function buildControls(store: PatchStore, record: PatchRecord, rerender: () => v
     void (async () => {
       const state = await store.apply(record.id);
       if (state === 'applied' && forceBox.checked) {
-        await store.closeTask(record.chatId);
+        await store.closeTask(record.sessionFileId);
       }
       rerender();
     })();

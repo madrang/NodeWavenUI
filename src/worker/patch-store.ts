@@ -38,7 +38,11 @@ export interface PatchRecord {
 /** One task the agent names with the task tool. Its title groups the patch events and renames the chat tab. */
 export interface TaskRecord {
   readonly id: number;
+  /** The chat that owns the task. A runtime id, for display: it changes across restores. */
   readonly chatId: number;
+  /** The session file id of the chat that owns the task. It survives restores, so the open task of
+   * a chat matches through it alone. Null on old records, which never match again. */
+  readonly sessionFileId: string | null;
   title: string;
   description: string | null;
   readonly createdAt: string;
@@ -182,9 +186,11 @@ export class PatchStore {
 
   /** Reads one stored task record, or null on an invalid shape. */
   private readTaskShape(record: Record<string, unknown>): TaskRecord | null {
-    const { id, chatId, title, description, createdAt, closedAt } = record;
+    const { id, chatId, sessionFileId, title, description, createdAt, closedAt } = record;
     if (
       typeof id !== 'number' || typeof chatId !== 'number' || typeof title !== 'string' ||
+      // An empty or absent session file id reads as null, the legacy record shape.
+      (sessionFileId && typeof sessionFileId !== 'string') ||
       (description && typeof description !== 'string') || typeof createdAt !== 'string' ||
       (closedAt && typeof closedAt !== 'string')
     ) {
@@ -193,6 +199,7 @@ export class PatchStore {
     return {
       id,
       chatId,
+      sessionFileId: typeof sessionFileId === 'string' && sessionFileId.length > 0 ? sessionFileId : null,
       title,
       description: typeof description === 'string' ? description : null,
       createdAt,
@@ -245,11 +252,16 @@ export class PatchStore {
     return [...this.tasks.values()].sort((left, right) => right.id - left.id);
   }
 
-  /** Reads the open task of one chat: the newest task without a close time, or null. */
-  openTask(chatId: number): TaskRecord | null {
+  /** Reads the open task of one chat through its session file id: the newest task without a close
+   * time, or null. The runtime chat id names no task, so a chat of a new run takes no old one. A
+   * null id reads as none. */
+  openTask(sessionFileId: string | null): TaskRecord | null {
+    if (!sessionFileId) {
+      return null;
+    }
     let newest: TaskRecord | null = null;
     for (const task of this.tasks.values()) {
-      if (task.chatId !== chatId || task.closedAt) {
+      if (task.sessionFileId !== sessionFileId || task.closedAt) {
         continue;
       }
       if (!newest || task.id > newest.id) {
@@ -260,22 +272,29 @@ export class PatchStore {
   }
 
   /** Reads the title of the open task of one chat, for the chat tab. */
-  openTaskTitle(chatId: number): string | null {
-    return this.openTask(chatId)?.title ?? null;
+  openTaskTitle(sessionFileId: string | null): string | null {
+    return this.openTask(sessionFileId)?.title ?? null;
   }
 
   /**
    * Amends the open task of one chat, or starts a new one. A new task closes the open task first,
    * so its rolling patches end with it.
    *
-   * @param chatId The chat that owns the task.
+   * @param chatId The chat that owns the task. A runtime id, for display.
+   * @param sessionFileId The session file id of the chat, the identity that survives restores.
    * @param title The new title. An amend call keeps the old title when it omits one.
    * @param description The new description. An amend call keeps the old one when it omits one.
    * @param amend True to change the open task, false to start a new one.
    * @returns The task record.
    */
-  async setTask(chatId: number, title: string | null, description: string | null, amend: boolean): Promise<TaskRecord> {
-    const open = this.openTask(chatId);
+  async setTask(
+    chatId: number,
+    sessionFileId: string | null,
+    title: string | null,
+    description: string | null,
+    amend: boolean,
+  ): Promise<TaskRecord> {
+    const open = this.openTask(sessionFileId);
     if (amend && open) {
       if (title) {
         open.title = title;
@@ -295,6 +314,7 @@ export class PatchStore {
     const task: TaskRecord = {
       id: this.nextId,
       chatId,
+      sessionFileId,
       title: title ?? 'Untitled task',
       description,
       createdAt: now,
@@ -307,9 +327,10 @@ export class PatchStore {
     return task;
   }
 
-  /** Closes the open task of one chat, when the approve choice forces a new task. */
-  async closeTask(chatId: number): Promise<void> {
-    const open = this.openTask(chatId);
+  /** Closes the open task of one chat through its session file id, when the approve choice forces
+   * a new task. A null id closes nothing. */
+  async closeTask(sessionFileId: string | null): Promise<void> {
+    const open = this.openTask(sessionFileId);
     if (!open) {
       return;
     }
@@ -337,7 +358,7 @@ export class PatchStore {
     oldText: string,
     proposedText: string,
   ): Promise<PatchRecord> {
-    const open = this.openTask(chatId);
+    const open = this.openTask(sessionFileId);
     const rolling = [...this.patches.values()]
       .filter((record) => record.path === path && patchWaitsForReview(record.state))
       .filter((record) => patchBelongsToChat(record, chatId, sessionFileId))
