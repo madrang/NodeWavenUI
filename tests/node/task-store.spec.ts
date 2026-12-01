@@ -47,6 +47,10 @@ describe('the task store', () => {
     });
   });
 
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
   it('starts a create as a draft and persists it across a reload', async () => {
     const task = (await store.create({
       title: 'Port the launcher',

@@ -462,6 +462,14 @@ export class ChatSessionStore {
     });
   }
 
+  /**
+   * Waits until every save and removal of the chain landed. A caller drains the chain before it
+   * removes the workspace folder, so a late write never recreates the folder.
+   */
+  async drain(): Promise<void> {
+    await this.writes;
+  }
+
   /** Writes one session file from its parsed record, plain or sealed with the chat key. */
   private async writeSession(session: { readonly id: string }): Promise<void> {
     // An encrypted workspace without its key writes nothing: a plain file would leak the conversation.

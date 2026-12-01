@@ -196,6 +196,8 @@ describe('the chat engine', () => {
   let root: string;
   let backend: MemoryBackend;
   let engine: ChatEngine;
+  /** The session stores of the test. Their save chain drains before the folder goes. */
+  let sessionStores: ChatSessionStore[];
 
   /** Builds one engine over the stores of the spec workspace. */
   async function open(overrides: Partial<ChatEngineDeps> = {}): Promise<ChatEngine> {
@@ -207,6 +209,7 @@ describe('the chat engine', () => {
     const templates = new TaskTemplateStore(root);
     await templates.load();
     const chatSessions = new ChatSessionStore(root, settings, false);
+    sessionStores.push(chatSessions);
     const deps: ChatEngineDeps = {
       workspacePath: root,
       gate,
@@ -266,6 +269,7 @@ describe('the chat engine', () => {
 
   beforeEach(async () => {
     root = mkdtempSync(join(tmpdir(), 'nvengine-'));
+    sessionStores = [];
     events.length = 0;
     windowCalls.length = 0;
     providerAccounts.length = 0;
@@ -279,7 +283,10 @@ describe('the chat engine', () => {
     engine = await open();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // The session writes join a chain. A write that lands after the removal recreates the folder,
+    // so the chain drains first.
+    await Promise.all(sessionStores.map((sessions) => sessions.drain()));
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -701,6 +708,8 @@ describe('the chat engine', () => {
     await engine.restore();
     engine.recoverTasks();
     await waitFor(() => tasks.get(running.id)?.status === 'review' && tasks.get(queued.id)?.status === 'review');
+    // The resumed turns end after their settle, and their last saves land before the folder goes.
+    await waitFor(() => engine.list().every((chat) => !engine.isRunning(chat.id)));
     const resumed = engine.list().find((chat) => chat.taskId === running.id);
     expect(resumed?.entries.map((entry) => entry.role)).to.deep.equal(['user', 'notice', 'user', 'assistant', 'tool', 'assistant']);
     expect(resumed?.entries[2]?.content).to.contain('The app restarted while the task ran.');

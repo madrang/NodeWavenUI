@@ -6,7 +6,7 @@
  */
 
 import { expect } from 'chai';
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INTERRUPTED_FIRE, JobStore } from '../../dist/worker/job-store.js';
@@ -57,6 +57,10 @@ describe('the job store', () => {
     root = mkdtempSync(join(tmpdir(), 'nvjobs-'));
     jobs = new JobStore(root);
     await jobs.load();
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
   });
 
   it('anchors a job at its creation, and reads it after a reload', async () => {
@@ -212,6 +216,10 @@ describe('the job scheduler', () => {
       // A spec prints nothing: the lines of the scheduler stay out of the report.
       log: () => {},
     });
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
   });
 
   it('fires a due job: the ledger takes the fire, and one record joins the queue', async () => {

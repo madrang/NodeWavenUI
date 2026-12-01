@@ -74,6 +74,10 @@ describe('the read tool', () => {
     tool = createReadTool(deps);
   });
 
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
   it('needs a uri string', async () => {
     const error = await errorOf(() => tool.run({}));
     expect(error).to.include('uri');

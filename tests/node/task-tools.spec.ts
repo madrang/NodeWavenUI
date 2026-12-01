@@ -5,7 +5,7 @@
  */
 
 import { expect } from 'chai';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskStore, type TaskCreateInput } from '../../dist/worker/task-store.js';
@@ -52,6 +52,10 @@ describe('the tasks tool', () => {
       dispatchAllowed: () => false,
       source: 'spec',
     };
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
   });
 
   it('wakes the wait on the settle of the task it watches', async () => {

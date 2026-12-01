@@ -5,7 +5,7 @@
  */
 
 import { expect } from 'chai';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskStore } from '../../dist/worker/task-store.js';
@@ -22,6 +22,10 @@ describe('the task template store', () => {
     await tasks.load();
     templates = new TaskTemplateStore(root);
     await templates.load();
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
   });
 
   it('saves a record as a template, and the templates read after a reload', async () => {
