@@ -6,10 +6,13 @@
  * files for the variable list). A user file named like a built-in overrides it. The workspace settings
  * store holds the chosen theme id, and an absent or unknown id falls back to "dark-gray". No platform
  * API for system colors exists, so the app owns its palette. Every page calls `initializeTheme` before
- * it renders, because the discovery reads the filesystem over the bridge.
+ * it renders, because the discovery reads the filesystem over the bridge. The native UI of the app
+ * takes the color scheme of the theme, because the suggestion popup of a datalist paints from it.
  */
 
+import { readBridge } from '../shared/bridge.js';
 import { joinPath, listDirectoryNames, readTextFile } from './file-system.js';
+import { log } from './logger.js';
 import { readAppRootPath } from './node-context.js';
 
 /** One registered theme. */
@@ -53,7 +56,7 @@ async function listThemeFiles(directory: string, warnOnFailure: boolean): Promis
   const names = await listDirectoryNames(directory);
   if (!names) {
     if (warnOnFailure) {
-      console.warn(`[NodeWavenUI] the themes folder "${directory}" could not be read.`);
+      log.theme.warning(`the themes folder "${directory}" could not be read.`);
     }
     return [];
   }
@@ -89,14 +92,36 @@ export function resolveThemeId(stored: string | null): string {
 }
 
 /**
- * Applies one theme to the document and mirrors it, so same-origin app pages follow the active theme.
+ * Sets one theme on the document and mirrors it. The native color scheme stays with the caller,
+ * because `initializeTheme` runs its two sets before every theme file sits in the page.
+ *
+ * @param themeId The theme id. An unknown id applies the default.
+ */
+function setDocumentTheme(themeId: string): void {
+  const resolved = resolveThemeId(themeId);
+  document.documentElement.dataset.theme = resolved;
+  localStorage.setItem(THEME_MIRROR_KEY, resolved);
+}
+
+/**
+ * Applies one theme to the document, mirrors it, and hands its color scheme to the native UI, so
+ * same-origin app pages follow the active theme.
  *
  * @param themeId The theme id. An unknown id applies the default.
  */
 export function applyTheme(themeId: string): void {
-  const resolved = resolveThemeId(themeId);
-  document.documentElement.dataset.theme = resolved;
-  localStorage.setItem(THEME_MIRROR_KEY, resolved);
+  setDocumentTheme(themeId);
+  syncNativeColorScheme();
+}
+
+/**
+ * Hands the `color-scheme` the theme sets on the root to the native UI of the app. The suggestion
+ * popup of a datalist is a native widget that paints with the colors of that scheme, so no page
+ * style reaches it.
+ */
+function syncNativeColorScheme(): void {
+  const scheme = getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'dark' : 'light';
+  void readBridge()?.app.setColorScheme(scheme);
 }
 
 /**
@@ -105,10 +130,11 @@ export function applyTheme(themeId: string): void {
  * the built-in entry and lands after the static link, so it overrides it.
  */
 export async function initializeTheme(): Promise<void> {
-  applyTheme(DEFAULT_THEME_ID);
+  setDocumentTheme(DEFAULT_THEME_ID);
   const root = await readAppRootPath();
   if (!root) {
-    console.warn('[NodeWavenUI] the app root could not be read, the theme discovery found nothing.');
+    log.theme.warning('the app root could not be read, the theme discovery found nothing.');
+    syncNativeColorScheme();
     return;
   }
   const folders: readonly ThemeFolder[] = [
@@ -134,7 +160,7 @@ export async function initializeTheme(): Promise<void> {
   );
   THEMES.length = 0;
   THEMES.push(...discovered.map((theme) => ({ id: theme.id, label: theme.label })));
-  applyTheme(localStorage.getItem(THEME_MIRROR_KEY) ?? DEFAULT_THEME_ID);
+  setDocumentTheme(localStorage.getItem(THEME_MIRROR_KEY) ?? DEFAULT_THEME_ID);
   const linked = new Set(
     Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).map((link) => link.getAttribute('href')),
   );
@@ -145,7 +171,7 @@ export async function initializeTheme(): Promise<void> {
     }
     const text = await readTextFile(theme.file);
     if (!text) {
-      console.warn(`[NodeWavenUI] the theme file "${theme.file}" could not be loaded.`);
+      log.theme.warning(`the theme file "${theme.file}" could not be loaded.`);
       continue;
     }
     const style = document.createElement('style');
@@ -153,4 +179,6 @@ export async function initializeTheme(): Promise<void> {
     style.textContent = text;
     document.head.append(style);
   }
+  // The theme files land after the two sets above, so the native UI takes the color scheme here.
+  syncNativeColorScheme();
 }

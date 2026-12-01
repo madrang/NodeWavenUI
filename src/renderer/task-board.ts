@@ -420,9 +420,42 @@ function buildStatusChoice(task: TaskRecord, edit: BoardEditState): HTMLSelectEl
   return select;
 }
 
-/** Builds the edit form of one card: the title, the description, the goal, and the three caps over
- * the saved draft, with Save and Cancel. The inputs write the draft on every change, so a re-render
- * keeps the typed text. The status choice of the head select applies with the same Save. */
+/** Builds one labeled field of the board forms: the label row, with an optional hint at its right,
+ * over the control. The create form carries the same structure in its template. */
+function boardField(label: string, control: HTMLElement, hint = ''): HTMLLabelElement {
+  const field = document.createElement('label');
+  field.className = 'task-board-field';
+  const head = document.createElement('span');
+  head.className = 'task-board-field-head';
+  const text = document.createElement('span');
+  text.className = 'task-board-field-label';
+  text.textContent = label;
+  head.append(text);
+  if (hint) {
+    const note = document.createElement('span');
+    note.className = 'task-board-field-hint';
+    note.textContent = hint;
+    head.append(note);
+  }
+  field.append(head, control);
+  return field;
+}
+
+/** Builds one section of the board forms: its heading over its content. */
+function boardSection(heading: string, ...content: HTMLElement[]): HTMLElement {
+  const section = document.createElement('div');
+  section.className = 'task-board-section';
+  const title = document.createElement('h3');
+  title.className = 'task-board-section-heading';
+  title.textContent = heading;
+  section.append(title, ...content);
+  return section;
+}
+
+/** Builds the edit form of one card over the saved draft, with Save and Cancel: the labeled fields
+ * of the create form in one column, the short fields paired, the caps on one row. The inputs write
+ * the draft on every change, so a re-render keeps the typed text. The status choice of the head
+ * select applies with the same Save. */
 function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
   const form = document.createElement('form');
   form.className = 'task-board-edit';
@@ -442,8 +475,9 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
   const maxTokens = numberInput(draft.maxTokens, translateMessage('tasks', 'editTokensPlaceholder'), TASK_MIN_TOKEN_CAP);
   const maxTurns = numberInput(draft.maxTurns, translateMessage('tasks', 'editTurnsPlaceholder'), TASK_MIN_TURN_CAP);
   const timeoutMin = numberInput(draft.timeoutMin, translateMessage('tasks', 'editTimeoutPlaceholder'));
-  // The ask limit takes zero, the value that turns asking off.
+  // The ask limit takes zero, the value that turns asking off. The tip names what an empty field and a zero mean.
   const maxAsks = numberInput(draft.maxAsks, translateMessage('tasks', 'editAsksPlaceholder'), 0);
+  maxAsks.title = translateMessage('tasks', 'asksTitle');
   const priority = prioritySelect(Number(draft.priority));
   const goals = document.createElement('textarea');
   goals.value = draft.goals;
@@ -540,18 +574,40 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
       edit.requestRender();
     }),
   );
+  // The short fields pair up, and the caps share one row under the heading of the limits.
+  const pair = document.createElement('div');
+  pair.className = 'task-board-form-grid';
+  pair.append(
+    boardField(translateMessage('tasks', 'fieldLabelCategory'), category),
+    boardField(translateMessage('tasks', 'fieldLabelWorkPath'), workPath),
+  );
+  const caps = document.createElement('div');
+  caps.className = 'task-board-cap-fields';
+  caps.append(
+    boardField(translateMessage('tasks', 'fieldLabelTokens'), maxTokens),
+    boardField(translateMessage('tasks', 'fieldLabelTurns'), maxTurns),
+    boardField(translateMessage('tasks', 'fieldLabelTimeout'), timeoutMin),
+    boardField(translateMessage('tasks', 'fieldLabelAsks'), maxAsks),
+    boardField(translateMessage('tasks', 'fieldLabelPriority'), priority),
+  );
+  const asksNote = document.createElement('p');
+  asksNote.className = 'task-board-asks-note';
+  asksNote.textContent = translateMessage('tasks', 'fieldAsksNote');
   form.append(
-    title,
-    description,
-    goal,
-    goals,
-    category,
-    workPath,
-    maxTokens,
-    maxTurns,
-    timeoutMin,
-    maxAsks,
-    priority,
+    boardField(translateMessage('tasks', 'fieldLabelTitle'), title),
+    boardField(translateMessage('tasks', 'fieldLabelBrief'), description),
+    boardField(
+      translateMessage('tasks', 'fieldLabelGoal'),
+      goal,
+      translateMessage('tasks', 'fieldHintGoal'),
+    ),
+    boardField(
+      translateMessage('tasks', 'fieldLabelGoals'),
+      goals,
+      translateMessage('tasks', 'fieldHintGoals'),
+    ),
+    pair,
+    boardSection(translateMessage('tasks', 'fieldSectionLimits'), caps, asksNote),
     controls,
   );
   return form;

@@ -38,6 +38,7 @@ const bridge = {
     appRoot: () => ipcRenderer.invoke(`${CHANNEL}:app:appRoot`),
     platform: () => ipcRenderer.invoke(`${CHANNEL}:app:platform`),
     pickDirectory: (title) => ipcRenderer.invoke(`${CHANNEL}:app:pickDirectory`, title),
+    setColorScheme: (scheme) => ipcRenderer.invoke(`${CHANNEL}:app:setColorScheme`, scheme),
   },
   windows: {
     resizeLocked: (width, height) => ipcRenderer.invoke(`${CHANNEL}:windows:resizeLocked`, width, height),

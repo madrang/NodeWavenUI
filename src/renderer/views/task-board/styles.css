@@ -15,8 +15,8 @@
 .task-board-create {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 10px;
+  padding: 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
 }
@@ -25,7 +25,7 @@
 .task-board-create textarea {
   font: inherit;
   color: var(--text);
-  background: transparent;
+  background: var(--field);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 8px;
@@ -41,24 +41,140 @@
   align-self: flex-end;
 }
 
-/* The three cap fields of the create form share one row. */
-.task-create-caps {
-  display: flex;
-  gap: 6px;
+.task-create-heading,
+.task-board-section-heading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
-.task-create-caps input,
-.task-create-caps select,
-.task-create-caps option {
+.task-create-heading {
   flex: 1;
+  min-width: 0;
+}
+
+/* The field grid of the board forms: blocks of at least 340px side by side, folded into one column
+   when the center column is narrower than two of them. The create form holds the text the session
+   agent reads on the left and the settings of the record on the right. */
+.task-board-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 4px 16px;
+}
+
+.task-board-form-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* One labeled field of the board forms: its label row over its control. The row of the control takes
+   the spare height, so a field that grows grows its control. */
+.task-board-field {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 3px;
+  min-width: 0;
+}
+
+/* The brief fills the height that the settings column sets. */
+.task-board-field-brief {
+  flex: 1;
+}
+
+.task-board-field-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.task-board-field-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+/* The hint of one field closes its label row. A hint that does not fit ends in an ellipsis. */
+.task-board-field-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-board-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* The note of the ask limit under the caps of a form. The child selector keeps its size inside a
+   card, whose paragraphs read larger. */
+.task-board-section > .task-board-asks-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* The cap fields of the board forms share one grid. The label row of a cell takes the spare height,
+   so a label that wraps keeps its control in line with its row. */
+.task-board-cap-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px 6px;
+}
+
+.task-board-cap-fields > .task-board-field {
+  grid-template-rows: 1fr auto;
+}
+
+/* The options take no color of their own, so the list of the priority select follows the
+   `color-scheme` of the theme like the list of every other select. */
+.task-board-cap-fields input,
+.task-board-cap-fields select {
+  color: var(--text);
+}
+
+/* The schedule row of the create form: the kind picker takes the width that the fields of the picked
+   kind leave. The weekday boxes of a daily schedule wrap under them. */
+.task-create-schedule {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.task-create-schedule > input,
+.task-create-schedule > select {
+  flex: 0 1 120px;
   min-width: 0;
   color: var(--text);
 }
 
-/* The schedule row of the create form shares the row of the caps: the kind picker, then the fields
-   of the picked kind. The weekday boxes of a daily schedule wrap under them. */
-.task-create-schedule {
-  flex-wrap: wrap;
+.task-create-schedule > .task-create-schedule-kind {
+  flex: 1 1 160px;
+}
+
+.task-create-schedule > .task-create-schedule-at {
+  flex-basis: 180px;
+}
+
+.task-create-schedule > .task-create-schedule-every {
+  flex-basis: 80px;
+}
+
+.task-create-schedule > .task-create-schedule-unit {
+  flex: 0 0 110px;
 }
 
 .task-create-schedule-days {
@@ -229,11 +345,12 @@ select.task-board-status {
   content: '✔';
 }
 
-/* The edit form of one card: the same fields the create form carries. */
+/* The edit form of one card: the same fields and labels the create form carries, in one column. The
+   short fields pair up through the field grid, and the caps share one row. */
 .task-board-edit {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .task-board-edit input,
@@ -251,6 +368,11 @@ select.task-board-status {
 .task-board-edit textarea {
   min-height: 72px;
   resize: vertical;
+}
+
+/* Five caps fill one row of a card at 150px each. */
+.task-board-edit .task-board-cap-fields {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
 
 /* The Save and Cancel controls sit together at the right of the form. */
@@ -349,14 +471,32 @@ select.task-board-status {
   font-size: 11px;
 }
 
-/* The template picker of the create form, with the removal of the picked template beside it. */
-.task-create-template-row,
+/* The head of the create form: the heading, then the template picker at its own width, with the
+   removal of the picked template beside it. The category filter of the board stretches its select. */
+.task-create-template-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-create-template-row select {
+  flex: none;
+  width: auto;
+  max-width: 70%;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
 .task-board-filter {
   display: flex;
   gap: 6px;
 }
 
-.task-create-template-row select,
 .task-board-filter select {
   flex: 1;
   min-width: 0;

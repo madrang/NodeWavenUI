@@ -1,9 +1,10 @@
 /**
- * The ipc services of the main process: the fs slice, the app facts, and the native directory
- * picker. Every handler validates its arguments, because the values cross from a sandboxed page.
+ * The ipc services of the main process: the fs slice, the app facts, the native directory
+ * picker, and the native color scheme. Every handler validates its arguments, because the values
+ * cross from a sandboxed page.
  */
 
-import { app, dialog, ipcMain } from 'electron';
+import { app, dialog, ipcMain, nativeTheme } from 'electron';
 import * as fs from 'node:fs';
 import { resolve } from 'node:path';
 import { loadPluginEntry } from './plugin-host.js';
@@ -88,6 +89,12 @@ export function registerServices(): void {
       title: typeof title === 'string' && title.length > 0 ? title : 'Select a directory',
     });
     return result.canceled || result.filePaths.length === 0 ? null : (result.filePaths[0] ?? null);
+  });
+  ipcMain.handle(`${CHANNEL}:app:setColorScheme`, (_event, scheme: unknown) => {
+    if (scheme !== 'dark' && scheme !== 'light') {
+      throw new Error('The argument "scheme" needs "dark" or "light".');
+    }
+    nativeTheme.themeSource = scheme;
   });
 
   ipcMain.handle(`${CHANNEL}:plugins:loadEntry`, (_event, call: unknown) => {
