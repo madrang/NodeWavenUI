@@ -117,12 +117,17 @@ body.framed #app-header {
   min-width: 0;
 }
 
+/* The group is the tab: one box around the label and its close button. The label inside draws
+   none of its own, so the close button reads as part of the tab. */
 .tab-group .tab {
   padding: 6px 4px 6px 12px;
   /* A long chat title truncates, so one tab cannot crowd the strip. */
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  background: none;
+  border: none;
+  border-radius: 0;
 }
 
 /* Buttons carry their own color, so the group states must reach the inner tab. */
@@ -131,18 +136,28 @@ body.framed #app-header {
   color: var(--text);
 }
 
+/* An accent line marks the active tab along its top edge. A tab that waits on a permission keeps
+   the error frame as its strongest mark. */
+.tab.active,
+.tab-group.active:not(.permissions) {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
 .tab-group .close {
   padding: 4px 9px 4px 4px;
   color: var(--muted);
   border: none;
   background: none;
   font-size: 13px;
+  font-weight: 400;
   line-height: 1;
   flex: none;
 }
 
 .tab-group .close:hover {
   color: var(--error);
+  background: color-mix(in srgb, var(--error) 18%, transparent);
+  border-radius: 4px;
 }
 
 /* The unread dot marks a background tab that took traffic since the user last saw it. */

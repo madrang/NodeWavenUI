@@ -63,11 +63,14 @@ export class PermissionRequestElement extends HTMLElement {
   }
 
   /** Builds the parsed display of one command target: the stages stacked, the program of each
-   * stage emphasized, and the raw command one muted line below. The shell stays the authority:
+   * stage emphasized. The raw command joins as one muted line below only when the rows drop or
+   * move a part of it, so a command the rows show whole reads once. The shell stays the authority:
    * the parse shows what will run, it never rewrites it. */
   private buildCommandBlock(command: string): HTMLElement {
     const block = document.createElement('div');
     block.className = 'permission-request-command';
+    // Every part the rows show, so their text compares with the command.
+    const shown: string[] = [];
     for (const stage of parseShellCommand(command)) {
       const row = document.createElement('div');
       row.className = 'permission-command-stage';
@@ -75,17 +78,20 @@ export class PermissionRequestElement extends HTMLElement {
       program.className = 'permission-command-program';
       program.textContent = stage.program.text;
       row.append(program);
+      shown.push(program.textContent);
       for (const arg of stage.args) {
         const word = document.createElement('span');
         word.className = arg.expansion ? 'permission-command-arg expansion' : 'permission-command-arg';
         word.textContent = arg.text;
         row.append(word);
+        shown.push(word.textContent);
       }
       for (const redirect of stage.redirects) {
         const chip = document.createElement('span');
         chip.className = 'permission-command-redirect';
         chip.textContent = `${redirect.kind} ${redirect.target}`;
         row.append(chip);
+        shown.push(chip.textContent);
       }
       block.append(row);
       if (stage.operator) {
@@ -93,12 +99,17 @@ export class PermissionRequestElement extends HTMLElement {
         operator.className = 'permission-command-operator';
         operator.textContent = stage.operator;
         block.append(operator);
+        shown.push(stage.operator);
       }
     }
-    const raw = document.createElement('div');
-    raw.className = 'permission-command-raw';
-    raw.textContent = command;
-    block.append(raw);
+    // Whitespace sets the words apart and nothing more, so the comparison drops it.
+    const compact = (text: string): string => text.replace(/\s+/g, '');
+    if (compact(shown.join('')) !== compact(command)) {
+      const raw = document.createElement('div');
+      raw.className = 'permission-command-raw';
+      raw.textContent = command;
+      block.append(raw);
+    }
     return block;
   }
 
@@ -111,12 +122,18 @@ export class PermissionRequestElement extends HTMLElement {
     const line = document.createElement('p');
     line.className = 'permission-request-line';
     // The verb reads naturally against the target text the gate builds, for example
-    // "The agent asks to read file /tmp/note.md."
+    // "The agent asks to read file /tmp/note.md." A command card shows its command once, in the
+    // block below, so its line names the action alone.
     const verb = info.action === 'read' ? 'read' : info.action === 'run' ? 'run' : 'use';
-    line.textContent = `The ${info.principal} asks to ${verb} ${info.target}.`;
+    line.textContent = info.command ?
+      `The ${info.principal} asks to ${verb} this command.` :
+      `The ${info.principal} asks to ${verb} ${info.target}.`;
     const detail = document.createElement('p');
     detail.className = 'permission-request-detail';
     detail.textContent = info.detail;
+    // The detail of a command request repeats its command line. The block shows that line, so the
+    // detail stays out then.
+    const detailRepeatsCommand = info.command ? info.detail === `command ${info.command}` : false;
     const remember = document.createElement('label');
     remember.className = 'permission-request-remember';
     // The choice of the card: the request only, a rule for what the card shows, or the memory of
@@ -154,6 +171,6 @@ export class PermissionRequestElement extends HTMLElement {
     actions.className = 'permission-request-actions';
     actions.append(remember, approve, deny);
     const commandBlock = info.command ? this.buildCommandBlock(info.command) : null;
-    this.append(line, ...(commandBlock ? [commandBlock] : []), detail, actions);
+    this.append(line, ...(commandBlock ? [commandBlock] : []), ...(detailRepeatsCommand ? [] : [detail]), actions);
   }
 }
