@@ -552,9 +552,9 @@ export class MainApp implements McpSessionSink {
    * chat agent turn made: parallel turns attribute their requests to the chat that sent them.
    * Requests of the other tabs stay behind them; the bar names them, so a waiting request is never invisible. */
   private renderPermissionRequests(): void {
-    this.permissionRequests.replaceChildren();
     const gate = this.permissionGate;
     if (!gate) {
+      this.permissionRequests.replaceChildren();
       this.permissionRequests.hidden = true;
       return;
     }
@@ -573,13 +573,30 @@ export class MainApp implements McpSessionSink {
       const owner = chatIdOfAgentSource(request.source);
       return owner === null || owner === chat?.id;
     });
+    // Keep already-mounted cards in place so concurrent permission pushes do not drop focus or an
+    // explanation the user is typing beside Deny.
+    const wantedIds = new Set(requests.map((request) => request.id));
+    const existing = new Map<number, PermissionRequestElement>();
+    for (const child of [...this.permissionRequests.children]) {
+      if (child instanceof PermissionRequestElement && child.dataset.requestId) {
+        const id = Number(child.dataset.requestId);
+        if (wantedIds.has(id)) {
+          existing.set(id, child);
+          continue;
+        }
+      }
+      child.remove();
+    }
     for (const request of requests) {
+      if (existing.has(request.id)) {
+        continue;
+      }
       const card = document.createElement('permission-request') as PermissionRequestElement;
       card.request = request;
       card.addEventListener('permission-resolve', (event: Event) => {
         const detail = (event as CustomEvent<PermissionResolveDetail>).detail;
         this.rail?.noteResolution(detail.id, detail.approve);
-        void gate.resolveRequest(detail.id, detail.approve, detail.remember, detail.scope);
+        void gate.resolveRequest(detail.id, detail.approve, detail.remember, detail.scope, detail.comment);
       });
       this.permissionRequests.append(card);
     }

@@ -353,6 +353,18 @@ describe('the chat engine', () => {
     expect(engine.get(chat.id)?.entries.map((entry) => `${entry.role}:${entry.content}`)).to.deep.equal(['user:hello', 'notice:Stopped.']);
   });
 
+  it('stops the turn of the chat the phone names by its session file, and stops nothing on an unknown file', async () => {
+    script = abortable();
+    const chat = engine.create();
+    engine.remoteSend(chat.fileId, 'hello');
+    await waitFor(() => script.requests.length === 1);
+    engine.remoteStop('no-such-session');
+    expect(engine.isRunning(chat.id)).to.equal(true);
+    engine.remoteStop(chat.fileId);
+    await waitFor(() => !engine.isRunning(chat.id));
+    expect(engine.get(chat.id)?.entries.map((entry) => `${entry.role}:${entry.content}`)).to.deep.equal(['user:hello', 'notice:Stopped.']);
+  });
+
   it('refuses images for a text-only model and leaves the message out', async () => {
     const chat = engine.create();
     const accepted = await engine.send({ chatId: chat.id, text: 'look', images: [{ data: 'AAAA', mimeType: 'image/png' }] });

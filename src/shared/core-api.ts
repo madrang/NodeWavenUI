@@ -300,6 +300,9 @@ export function readPermissionRulePayload(value: unknown): PermissionRule | null
  * the choice in memory for the chat whose call asked, and the choice dies with the chat. */
 export type PermissionRememberScope = 'workspace' | 'chat';
 
+/** The longest explanation of a denial the core carries to the agent. */
+const PERMISSION_COMMENT_CAP = 4000;
+
 /** The resolve answer of one pending permission ask. */
 export interface CorePermissionResolve {
   readonly id: number;
@@ -308,6 +311,8 @@ export interface CorePermissionResolve {
   readonly remember: boolean;
   /** Where the remembered choice lives. Absent reads as the workspace. */
   readonly scope?: PermissionRememberScope;
+  /** The explanation of a denial, for the agent. Absent when the user wrote none. */
+  readonly comment?: string;
 }
 
 /** One chat entry as it crosses the core, the wire shape of the persisted entry. */
@@ -392,6 +397,9 @@ export interface CoreChatMeta {
   /** Counts the state changes of the chat since the core opened it. A surface drops a change it
    * already holds, and a gap orders a fresh read of the chat. */
   readonly revision: number;
+  /** Counts the streamed pieces of the chat since the core opened it. A surface that reads the chat
+   * while pieces stream drops the pieces the read already holds, and a gap orders a fresh read. */
+  readonly deltaSeq: number;
 }
 
 /** One chat as the core answers it whole: its state and its entries. */
@@ -437,6 +445,9 @@ export type CoreChatEvent =
     readonly kind: 'delta';
     readonly chatId: number;
     readonly revision: number;
+    /** The number of the piece in the count of the chat, so a surface that holds the chat tells a
+     * piece it already has from one it missed. */
+    readonly seq: number;
     readonly index: number;
     readonly content?: string;
     readonly reasoning?: string;
@@ -668,7 +679,19 @@ export function readPermissionResolvePayload(value: unknown): CorePermissionReso
   ) {
     return null;
   }
-  return { id: value.id, approve: value.approve, remember: value.remember, scope: value.scope === 'chat' ? 'chat' : 'workspace' };
+  // The explanation of a denial is text. Another shape refuses the call, and the core caps its length.
+  const written = Object.hasOwn(value, 'comment') ? value.comment : '';
+  if (typeof written !== 'string') {
+    return null;
+  }
+  const comment = written.trim().slice(0, PERMISSION_COMMENT_CAP);
+  return {
+    id: value.id,
+    approve: value.approve,
+    remember: value.remember,
+    scope: value.scope === 'chat' ? 'chat' : 'workspace',
+    ...(comment ? { comment } : {}),
+  };
 }
 
 /**
@@ -950,14 +973,15 @@ export function readChatEvent(value: unknown): CoreChatEvent | null {
       };
     }
     case 'delta': {
-      const { chatId, revision, index } = value;
-      if (typeof chatId !== 'number' || typeof revision !== 'number' || typeof index !== 'number') {
+      const { chatId, revision, seq, index } = value;
+      if (typeof chatId !== 'number' || typeof revision !== 'number' || typeof seq !== 'number' || typeof index !== 'number') {
         return null;
       }
       return {
         kind: 'delta',
         chatId,
         revision,
+        seq,
         index,
         ...(typeof value.content === 'string' ? { content: value.content } : {}),
         ...(typeof value.reasoning === 'string' ? { reasoning: value.reasoning } : {}),

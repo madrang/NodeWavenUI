@@ -167,6 +167,10 @@ interface EngineChat {
   wrapupAfterTurn?: TaskWrapup;
   /** Counts the state changes of the chat. Every pushed change carries it, so a surface drops a repeat. */
   revision: number;
+  /** Counts the streamed pieces of the chat since the core opened it. Every pushed piece carries its
+   * number, and every whole read of the chat carries the count, so a surface that reads a chat while
+   * pieces stream tells the pieces it already holds from the ones it missed. */
+  deltaSeq: number;
 }
 
 /** The settings one turn reads when it starts. */
@@ -327,6 +331,7 @@ export class ChatEngine {
         ...(session.systemEnvironment ? { boundEnvironment: session.systemEnvironment } : {}),
         ...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
         revision: 0,
+        deltaSeq: 0,
       });
       this.nextChatId += 1;
     }
@@ -408,6 +413,7 @@ export class ChatEngine {
       entries: [],
       ...(waiting ? { waitingTaskId: waiting.id } : {}),
       revision: 0,
+      deltaSeq: 0,
     };
     this.nextChatId += 1;
     this.chats.push(chat);
@@ -517,6 +523,16 @@ export class ChatEngine {
     return chat ? this.sendNow(chat.id, index) : Promise.resolve();
   }
 
+  /** Stops the running turn of the chat of the named session file, the way the Stop button of the
+   * page does. The streamed part stays, and a `Stopped.` notice lands. An unknown session file stops
+   * nothing. */
+  remoteStop(fileId: string): void {
+    const chat = this.chatByFileId(fileId);
+    if (chat) {
+      this.stop(chat.id);
+    }
+  }
+
   /** Stops the running turn of one chat. The streamed part stays, and a `Stopped.` notice lands. */
   stop(chatId: number): void {
     this.runningTurns.get(chatId)?.abort();
@@ -552,6 +568,7 @@ export class ChatEngine {
       ...(chat.boundEnvironment ? { boundEnvironment: chat.boundEnvironment } : {}),
       ...(chat.thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
       revision: 0,
+      deltaSeq: 0,
     };
     this.nextChatId += 1;
     this.chats.push(fork);
@@ -1641,6 +1658,7 @@ export class ChatEngine {
       entries: [],
       taskId: task.id,
       revision: 0,
+      deltaSeq: 0,
     };
     this.nextChatId += 1;
     this.chats.push(chat);
@@ -2360,12 +2378,14 @@ export class ChatEngine {
         if (index < 0 || !this.chats.includes(chat)) {
           return;
         }
+        chat.deltaSeq += 1;
         this.deps.emit({
           channel: 'chat.event',
           payload: {
             kind: 'delta',
             chatId: chat.id,
             revision: chat.revision,
+            seq: chat.deltaSeq,
             index,
             ...(delta.content ? { content: delta.content } : {}),
             ...(delta.reasoning ? { reasoning: delta.reasoning } : {}),
@@ -2405,6 +2425,7 @@ export class ChatEngine {
       ...(waiting ? { waitingTaskId: waiting } : {}),
       running: this.isRunning(chat.id),
       revision: chat.revision,
+      deltaSeq: chat.deltaSeq,
     };
   }
 

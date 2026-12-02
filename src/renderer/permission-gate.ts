@@ -100,9 +100,16 @@ export class PermissionGate {
    * @param approve True approves the call, false rejects it.
    * @param remember True remembers the decision.
    * @param scope Where the remembered choice lives. The default is the workspace.
+   * @param comment The explanation of a denial, for the agent. Empty carries none.
    */
-  async resolveRequest(id: number, approve: boolean, remember: boolean, scope: PermissionRememberScope = 'workspace'): Promise<void> {
-    await this.bridge.core.request('permission.resolve', { id, approve, remember, scope });
+  async resolveRequest(
+    id: number,
+    approve: boolean,
+    remember: boolean,
+    scope: PermissionRememberScope = 'workspace',
+    comment = '',
+  ): Promise<void> {
+    await this.bridge.core.request('permission.resolve', { id, approve, remember, scope, ...(comment ? { comment } : {}) });
   }
 
   /**

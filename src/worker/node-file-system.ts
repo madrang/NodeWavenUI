@@ -147,12 +147,12 @@ export async function realPath(path: string): Promise<string> {
  * Reads one path.
  *
  * @param path The absolute path.
- * @returns The stat with its directory flag, or null when nothing sits there.
+ * @returns The stat with its directory flag and its size in bytes, or null when nothing sits there.
  */
-export async function statPath(path: string): Promise<{ directory: boolean } | null> {
+export async function statPath(path: string): Promise<{ directory: boolean; size: number } | null> {
   try {
     const info = await stat(path);
-    return { directory: info.isDirectory() };
+    return { directory: info.isDirectory(), size: info.size };
   } catch {
     return null;
   }

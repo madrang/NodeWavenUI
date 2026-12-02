@@ -58,6 +58,17 @@ describe('the permission gate', () => {
     expect(await settled(other.call)).to.include('Permission denied');
   });
 
+  it('carries the explanation of a denial to the agent, and a denial without one reads as before', async () => {
+    const explained = await queued(gate, 'run', { kind: 'command', command: 'npm test' }, 'chat-agent:1');
+    await gate.resolveRequest(explained.id, false, false, 'workspace', 'Use the test script of the workspace instead.');
+    const message = await settled(explained.call);
+    expect(message).to.include('Permission denied: the user rejected "agent" run on');
+    expect(message).to.include('The user explains: Use the test script of the workspace instead.');
+    const bare = await queued(gate, 'run', { kind: 'command', command: 'npm test' }, 'chat-agent:1');
+    await gate.resolveRequest(bare.id, false, false);
+    expect(await settled(bare.call)).to.not.include('The user explains');
+  });
+
   it('stores a remembered allow of one read as that path only', async () => {
     const first = await queued(gate, 'read', { kind: 'file', path: '/work/a.md' }, 'chat-agent:1');
     await gate.resolveRequest(first.id, true, true);

@@ -537,7 +537,29 @@ permission-request {
 .permission-request-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+/* The denial group: the Deny button and the explanation of the denial beside it. The two wrap as
+   one unit, so the explanation always reads as the reason of that button. The field takes the room
+   the other controls leave. */
+.permission-request-deny {
+  display: flex;
+  align-items: center;
+  flex: 1 1 140px;
+  min-width: 0;
+  gap: 6px;
+}
+
+.permission-request-deny button {
+  flex: none;
+}
+
+.permission-request-comment {
+  flex: 1;
+  width: auto;
+  min-width: 0;
 }
 
 .permission-request-remember {

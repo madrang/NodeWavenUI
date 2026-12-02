@@ -209,6 +209,7 @@ function emitJobState(): void {
   }
   const state: CoreJobState = { jobs: jobs.list() };
   send({ kind: 'event', event: { channel: 'job.event', payload: state } });
+  remote?.broadcast('jobs', state);
 }
 
 /** Sends one message to the main process. */
@@ -363,6 +364,11 @@ async function openStorage(start: WorkerStart): Promise<void> {
     createProvider: OpenAiInferenceProvider,
     emit: (event) => {
       send({ kind: 'event', event });
+      // Every chat change the engine pushes reaches the phone page the same way, as one `chat`
+      // event of the stream: the page applies the splices and the deltas like the workspace page.
+      if (event.channel === 'chat.event') {
+        remote?.broadcast('chat', event.payload);
+      }
     },
   });
   await engine.restore();
@@ -397,13 +403,17 @@ async function openStorage(start: WorkerStart): Promise<void> {
       patches: () =>
         patches ? { patches: patches.listPatches(), tasks: patches.listTasks() } : { patches: [], tasks: [] },
       tasks: () => (tasks ? { records: tasks.list() } : { records: [] }),
+      jobs: () => (jobs ? { jobs: jobs.list() } : { jobs: [] }),
       // The phone lists the chats of the engine, so a fresh chat shows before its file lands and a
       // closed chat leaves the list.
       chatSessions: () => Promise.resolve((engine?.list() ?? []).map(remoteChatSession)),
       createChat: (taskId) => remoteChatSession(requireEngine().create(taskId)),
       chatPromptSources: () => requireEngine().promptSources(),
       chatConnections: () => requireEngine().connectionMenu(),
-      resolvePermission: (id, approve, remember) => requireGate().resolveRequest(id, approve, remember),
+      // The phone answers with the scope of the card: the choice of a chat stays in the memory of the gate for that chat.
+      // The explanation of a denial rides along to the agent.
+      resolvePermission: (id, approve, remember, scope, comment) =>
+        requireGate().resolveRequest(id, approve, remember, scope, comment ?? ''),
       applyPatch: (id) => requirePatches().apply(id),
       denyPatch: (id, comment) => requirePatches().deny(id, comment),
       dismissPatch: (id) => requirePatches().dismiss(id),
@@ -414,12 +424,22 @@ async function openStorage(start: WorkerStart): Promise<void> {
       answerTask: (id, text) => requireEngine().answerTask(id, text),
       // The phone retries a task the same way: the engine returns it and its failed children to the queue.
       retryTask: (id, mode, sessionFileId) => requireEngine().retryTask(id, mode, sessionFileId),
+      // The phone creates and edits a record the way the task board of the workspace page does.
+      createTask: (input) => requireTasks().create(input),
+      updateTask: (id, input) => requireTasks().update(id, input),
+      // The phone pauses, resumes, and removes a job the way the rail of the workspace page does.
+      setJobEnabled: (id, enabled) => requireJobs().setEnabled(id, enabled),
+      removeJob: (id) => requireJobs().remove(id),
       // The phone sends into the chat engine of this core, the same engine the workspace page uses.
       sendChat: (fileId, text, picks) => {
         requireEngine().remoteSend(fileId, text, picks);
       },
       // The phone sends a queued message now the same way: the engine hands the entry to the running turn.
       sendChatNow: (fileId, index) => requireEngine().remoteSendNow(fileId, index),
+      // The phone stops the running turn of a chat the same way: the streamed part stays.
+      stopChat: (fileId) => {
+        requireEngine().remoteStop(fileId);
+      },
       // The phone closes a chat the same way: the chat of the session file leaves the engine.
       closeChat: (fileId) => {
         requireEngine().remoteClose(fileId);
@@ -472,6 +492,13 @@ function requireTasks(): TaskStore {
   return tasks;
 }
 
+function requireJobs(): JobStore {
+  if (!jobs) {
+    throw new Error('The worker core holds no open storage.');
+  }
+  return jobs;
+}
+
 /** Reads the open chat engine, or throws its missing-state error. */
 function requireEngine(): ChatEngine {
   if (!engine) {
@@ -480,10 +507,16 @@ function requireEngine(): ChatEngine {
   return engine;
 }
 
-/** Reads one chat of the engine in the session shape the phone page reads. */
+/** The session of one chat in the shape the phone page reads. The id is the session file id, the
+ * id of every chat route of the remote server. The runtime id and the revision are the ones the
+ * `chat` events of the stream name, so the page applies the changes the engine pushes. */
 function remoteChatSession(chat: CoreChat): RemoteChatSession {
   return {
     id: chat.fileId,
+    chatId: chat.id,
+    revision: chat.revision,
+    deltaSeq: chat.deltaSeq,
+    running: chat.running,
     title: chat.title,
     createdAt: chat.createdAt,
     entries: chat.entries,
@@ -569,7 +602,7 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
         replyError(id, 'The permission.resolve call needs an open storage and a full resolve payload.');
         return;
       }
-      await gate.resolveRequest(resolve.id, resolve.approve, resolve.remember, resolve.scope);
+      await gate.resolveRequest(resolve.id, resolve.approve, resolve.remember, resolve.scope, resolve.comment);
       replyValue(id, null);
       return;
     }

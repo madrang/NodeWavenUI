@@ -38,13 +38,15 @@ body {
   word-break: break-word;
 }
 
-/* The top bar: the workspace name and the connection state, over one border like the app bar.
-   It leaves while a tab scrolls down (see `.top-hidden` below). */
+/* The top bar: the workspace name, the section icons of the rail, and the connection state, over one
+   border like the app bar. It leaves while a tab scrolls down (see `.top-hidden` below), and stays
+   above the scrim of the rail, so the icon of the open section closes the drawer. */
 header {
+  position: relative;
+  z-index: 30;
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
@@ -52,15 +54,69 @@ header {
   transition: margin-top 200ms ease;
 }
 
-/* A long workspace name truncates, so the connection state keeps its room. */
+/* A long workspace name shrinks and truncates, so the icons and the connection state keep their room. */
 header h1 {
   margin: 0;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 14px;
   font-weight: 600;
+}
+
+/* The section icons of the rail, between the name and the connection state. One icon keeps the
+   shape of the workspace rail (`AppRail`): quiet by default, accent-tinted while its panel shows.
+   They hide while the login view shows, because the rail reads the state of a paired page. */
+body:has(#login:not([hidden])) .rail-tabbar {
+  display: none;
+}
+
+.rail-tabbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rail-tab {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.rail-tab svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rail-tab:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.rail-tab.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+#connection {
+  flex: none;
+  margin-left: auto;
 }
 
 #connection.online {
@@ -144,8 +200,9 @@ main#remote {
   padding: var(--inset);
 }
 
-/* The tab strip: the tab vocabulary of the app, rounded tops that join the line below. The strip
-   spans the width under the bar, and every tab keeps an even share, so the touch targets stay wide. */
+/* The tab strip: the tab vocabulary of the app, rounded tops that join the line below. The tabs the
+   rail rows opened sit at the left and scroll sideways when they crowd, and the chats tab stays
+   pinned at the right with its even share of the strip. */
 nav {
   flex: none;
   display: flex;
@@ -158,9 +215,24 @@ nav {
   transition: margin-top 200ms ease;
 }
 
-nav button {
+#open-tabs {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+#open-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+nav > .chat-tab {
+  flex: none;
+  width: 26%;
+  min-width: 92px;
   padding: 8px 4px;
   border-radius: 8px 8px 0 0;
   background: color-mix(in srgb, var(--surface) 40%, transparent);
@@ -169,18 +241,79 @@ nav button {
   color: var(--muted);
 }
 
-nav button:hover {
+nav > .chat-tab:hover {
   background: var(--surface);
   color: var(--text);
 }
 
-/* The active tab joins the line of the strip. */
-nav button.active {
+/* The active chats tab joins the line of the strip. */
+nav > .chat-tab.active {
   background: var(--surface);
   border-color: var(--border);
   color: var(--text);
   font-weight: 600;
   margin-bottom: -1px;
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+/* One opened tab: the group is the tab, one box around the label and its close button, the shape
+   of the workarea tabs of the workspace window. The tabs shrink before the strip scrolls, down to
+   a floor that keeps the close button in reach, and the label truncates inside. */
+.tab-group {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 88px;
+  max-width: 50%;
+  background: color-mix(in srgb, var(--surface) 40%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+}
+
+.tab-group:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.tab-group.active {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+  margin-bottom: -1px;
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.tab-group .tab {
+  padding: 8px 2px 8px 10px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+  border: none;
+  border-radius: 0;
+  color: inherit;
+  font-weight: inherit;
+}
+
+.tab-group .close {
+  padding: 8px 9px 8px 4px;
+  color: var(--muted);
+  border: none;
+  border-radius: 0 0 4px;
+  background: none;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1;
+  flex: none;
+}
+
+.tab-group .close:hover {
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 18%, transparent);
 }
 
 /* The top bars leave while a tab scrolls down and return while it scrolls up: each slides up by
@@ -198,6 +331,477 @@ main#remote > section {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* The cards of one opened tab stack under each other: the job over the record of its latest fire. */
+.tab-stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.tab-stack > .card {
+  flex: none;
+}
+
+/* The body of one file tab: plain text in the monospace face, pre-wrapped, with the token colors of
+   the text stack for code. A markdown file renders like a reply. The tab section scrolls, so the
+   body needs no box of its own. */
+.file-view-card {
+  padding: 10px 12px;
+}
+
+.file-view {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+  font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.file-view.md {
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.task-card-goal.error {
+  color: var(--error);
+}
+
+/* The status badge of a card in its edit state becomes the hand status select: the badge look over
+   a control. The width stays auto, so the title keeps its room. */
+.task-card-status-select {
+  flex: none;
+  width: auto;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+
+/* The edit form of one task tab: the form of the task board in one column for the narrow screen.
+   The caps share a grid under the heading of the limits. */
+.task-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.task-edit input,
+.task-edit textarea,
+.task-edit select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.task-edit textarea {
+  min-height: 72px;
+  resize: vertical;
+}
+
+/* One labeled field of the form: its label row over its control. */
+.task-edit-field {
+  display: grid;
+  grid-template-rows: auto auto;
+  gap: 3px;
+  min-width: 0;
+}
+
+.task-edit-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.task-edit-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* The hint of one field closes its label row. A hint that does not fit ends in an ellipsis. */
+.task-edit-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-edit-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.task-edit-section-heading {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* The label row of a cell takes the spare height, so a label that wraps keeps its control in line
+   with its row. */
+.task-edit-caps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px 6px;
+}
+
+.task-edit-caps > .task-edit-field {
+  grid-template-rows: 1fr auto;
+}
+
+.task-edit-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.task-edit-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--error);
+}
+
+/* The Save and Cancel controls sit together at the right of the form. */
+.task-edit-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.task-edit-row button {
+  flex: none;
+}
+
+/* The rail drawer: the panels of the left rail of the workspace window, sliding in from the left
+   over the page content, under the top bar. The top bar stays above the scrim, so the icon of the
+   open section closes the drawer. The scrim dims the page behind the drawer and closes it on a
+   tap. The script sets the class of the body. */
+#rail {
+  position: fixed;
+  left: 0;
+  top: var(--bar-height, 0);
+  bottom: 0;
+  z-index: 20;
+  width: min(320px, 86vw);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(-100%);
+  transition: transform 200ms ease;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 40%, var(--bg));
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+}
+
+body.rail-open #rail {
+  transform: none;
+}
+
+#rail-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  background: rgb(0 0 0 / 0.45);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+body.rail-open #rail-scrim {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The panel column of the drawer, and its sections. The row rules below mirror the rail of the
+   workspace window (`workspace.css`) with touch sizes. */
+.rail-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rail-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+}
+
+/* The filter chips of the events feed, and the action bar of the tasks panel. */
+.rail-filters {
+  display: flex;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  flex: none;
+}
+
+.rail-actions {
+  display: flex;
+  padding: 10px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  flex: none;
+}
+
+.rail-actions button {
+  flex: 1;
+}
+
+.rail-chip {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 12px;
+}
+
+.rail-chip:hover {
+  color: var(--text);
+}
+
+.rail-chip.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* One feed row: the body and the time it arrived. The state color lives on the title. A waiting
+   row opens its tab, and so does every patch, task, and job row. */
+.rail-event {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  min-height: 44px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.rail-event.pending {
+  cursor: pointer;
+}
+
+.rail-event.pending:hover {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+/* The title carries the state color: accent while it waits, red on a conflict, and the chart
+   green once done. A denied patch reads in the error red instead. */
+.rail-event.pending .rail-event-title {
+  color: var(--accent);
+}
+
+.rail-event.conflicted .rail-event-title {
+  color: #e05252;
+}
+
+.rail-event.completed .rail-event-title {
+  color: var(--chart-2);
+}
+
+.rail-event.completed.denied .rail-event-title {
+  color: var(--error);
+}
+
+.rail-event-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.rail-event-title {
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+
+.rail-event-meta {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: break-word;
+}
+
+.rail-event-time {
+  font-size: 10.5px;
+  color: var(--muted);
+  flex: none;
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+.rail-empty {
+  margin: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.rail-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  flex: none;
+}
+
+.rail-foot-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* A resolved patch row still opens its read-only review, so it keeps the pointer and the hover. */
+.rail-event.patch {
+  cursor: pointer;
+}
+
+.rail-event.patch:not(.pending):hover {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+/* Every task row opens its record, and the live rows read muted: they inform, they wait for no
+   answer. */
+.rail-event.task {
+  cursor: pointer;
+}
+
+.rail-event.task:not(.pending):hover {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.rail-event.live .rail-event-title {
+  color: var(--muted);
+}
+
+/* A job row opens its tab. A paused job, or one that ended, keeps the plain text color: it settled
+   nothing. */
+.rail-event.job {
+  cursor: pointer;
+}
+
+.rail-event.job:not(.pending):hover {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.rail-event.job.completed .rail-event-title {
+  color: var(--text);
+}
+
+/* One row of the files tree: the twisty, the colored type square, the name. Folders hold their
+   children in a container under the row, indented by depth. */
+.rail-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 6px 8px;
+  padding-left: calc(10px + var(--d, 0) * 14px);
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-tree-row.folder {
+  cursor: pointer;
+}
+
+.rail-tree-row.folder:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.rail-twisty {
+  width: 12px;
+  flex: none;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.rail-file-icon {
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+  flex: none;
+  background: var(--muted);
+}
+
+.rail-file-icon.folder {
+  background: var(--accent);
+}
+
+.rail-file-icon.ts {
+  background: #3178c6;
+}
+
+.rail-file-icon.js {
+  background: #dcb02a;
+}
+
+.rail-file-icon.json {
+  background: #8bc34a;
+}
+
+.rail-file-icon.md {
+  background: #7e8ce0;
+}
+
+.rail-file-icon.html {
+  background: #e8622c;
+}
+
+.rail-file-icon.css {
+  background: #2965f1;
+}
+
+.rail-tree-children {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A file row of the tree opens the file in a tab, so it keeps the pointer and the hover. */
+.rail-tree-row.file {
+  cursor: pointer;
+}
+
+.rail-tree-row.file:hover {
+  background: var(--surface);
 }
 
 /* The cards: the permission card vocabulary of the app. */
@@ -665,4 +1269,236 @@ main#remote > section {
    phone resets the paragraph margin of the body. */
 .md-body p {
   margin: 0;
+}
+
+/* The permission bar of the open chat, above the composer: the pending asks of the chat as the
+   shared permission cards, the way the chat tab of the workspace page shows them. The bar leaves
+   while no ask waits. */
+.permission-requests {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* One pending permission card, from the permission-request custom element of the app. The rules
+   mirror the chat column of the workspace window, with touch padding on the controls. */
+permission-request {
+  display: block;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--field);
+}
+
+.permission-request-line {
+  margin: 0 0 2px;
+  font-weight: 600;
+}
+
+.permission-request-detail {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* The parsed command of a run card: one row per stage, the operator between stages, and the raw
+   command one muted line below. */
+.permission-request-command {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 55%, var(--bg));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.permission-command-stage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.permission-command-program {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.permission-command-arg {
+  color: var(--muted);
+}
+
+.permission-command-arg.expansion {
+  color: var(--chart-3);
+}
+
+.permission-command-redirect {
+  color: var(--chart-6);
+}
+
+.permission-command-operator {
+  color: var(--accent);
+  font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding-left: 8px;
+}
+
+.permission-command-raw {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+  color: var(--muted);
+  font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.permission-request-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.permission-request-actions button {
+  flex: none;
+}
+
+/* The denial group: the Deny button and the explanation of the denial beside it. The two wrap as
+   one unit, so the explanation always reads as the reason of that button. */
+.permission-request-deny {
+  display: flex;
+  align-items: center;
+  flex: 1 1 100%;
+  min-width: 0;
+  gap: 6px;
+}
+
+.permission-request-deny button {
+  flex: none;
+}
+
+.permission-request-comment {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+/* The scope select takes the spare room of its row, so a long choice fits. */
+.permission-request-remember {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.permission-request-remember select {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+/* The asks of the other chats and of the MCP host stay behind the bar: the line names them, and its
+   button opens the events panel of the rail. */
+.permission-request-waiting-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.permission-request-waiting {
+  flex: 1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.chat-open-events {
+  flex: none;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+/* The approval tab holds the shared card alone: the wrapper draws no second frame. */
+.card.approval-card {
+  padding: 0;
+  background: none;
+  border: none;
+}
+
+/* The badge of the events icon counts the permission asks that wait, like the badge of a chat tab
+   of the workspace page. The script writes the count in the data attribute. */
+.rail-tab {
+  position: relative;
+}
+
+.rail-tab[data-badge]::after {
+  content: attr(data-badge);
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--error);
+  color: var(--bg);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+
+/* The connecting line of a running turn that holds no piece yet: a small bubble on the assistant
+   side, with a pulsing accent dot, like the stream status of the app. */
+.entry.assistant.stream-status {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 5px 11px;
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--surface);
+}
+
+.entry.assistant.stream-status::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+  animation: stream-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes stream-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+/* The Stop button of a running turn sits between the input and Send. */
+#chat-send .chat-stop {
+  flex: none;
 }

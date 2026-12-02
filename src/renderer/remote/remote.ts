@@ -1,15 +1,18 @@
 /**
  * The phone page of the remote control. It pairs with the token from the URL fragment or a
- * manual entry, keeps the bearer in the local storage, renders the permission asks, the patch
- * proposals, the task reviews, and the chat sessions, and answers through the API of the worker
- * core. The event stream rides a fetch stream with the authorization header, so no credential
- * lands in a URL. The replies and the patch diffs render through the shared text stack of the app,
- * and the chats render their cards through the shared chat card stack of the app, so the phone
- * shows the reasoning and the tool calls like the workspace chat.
- * The tabs sit under the top bar, and both leave while a tab scrolls down.
+ * manual entry, keeps the bearer in the local storage, and answers the permission asks, the patch
+ * proposals, and the task records through the API of the worker core. The event stream rides a
+ * fetch stream with the authorization header, so no credential lands in a URL. The replies and
+ * the patch diffs render through the shared text stack of the app, and the chats render their
+ * cards through the shared chat card stack of the app, so the phone shows the reasoning and the
+ * tool calls like the workspace chat.
+ * The rail (`./rail.ts`) slides in from the left over the page from the section icons of the top
+ * bar. A tap on one of its rows opens the tab of the subject: the approval card, the patch review,
+ * the task record, the job, or the file. The tabs sit at the left of the strip under the top bar,
+ * the chats tab stays pinned at the right, and both bars leave while a tab scrolls down.
  * A chat that sent nothing carries a setup card: the provider, the model, and the system prompt
  * sources of its first message, one selector per selected source, and the card of the task it waits
- * for. The tasks tab opens such a chat for a draft task.
+ * for. The tab of a draft task opens a chat for it.
  */
 
 import { JsonViewerElement } from '../json-viewer-element.js';
@@ -28,17 +31,30 @@ import {
   type ToolPairChips,
 } from '../chat-cards/render.js';
 import type { CoreChatEntry } from '../../shared/core-api.js';
+import type { JobSchedule } from '../../shared/jobs.js';
+import { chatIdOfAgentSource, isChatAgentSource, type PrincipalKind } from '../../shared/permissions.js';
 import {
   defaultSystemPromptIds,
   NONE_SYSTEM_PROMPT_SETUP_ID,
   resolvePromptSelectors,
   withPromptSelectorChange,
 } from '../../shared/system-prompts.js';
-import { buildDiff, renderMarkdown } from '../text/render.js';
+import { languageOfPath } from '../text/highlight.js';
+import { appendCodeRuns, buildDiff, renderMarkdown } from '../text/render.js';
+import { PermissionRequestElement, type PermissionResolveDetail } from '../permission-request-element.js';
+import { PhoneRail, type RailSubject, scheduleLabel } from './rail.js';
+import { ChatMirror, type MirrorChange, type MirrorChat } from './chat-mirror.js';
+import {
+  buildStatusChoice,
+  buildTaskCreateForm,
+  buildTaskEditForm,
+  type TaskDraft,
+  taskDraftOf,
+} from './task-edit.js';
 
 interface PendingAsk {
   readonly id: number;
-  readonly principal: string;
+  readonly principal: PrincipalKind;
   readonly action: string;
   readonly target: string;
   readonly command: string | null;
@@ -54,42 +70,64 @@ interface PatchItem {
   readonly state: string;
   readonly comment: string | null;
   readonly createdAt: string;
+  readonly resolvedAt?: string | null;
+  /** The patch-group task the patch belongs to, or null when the agent named no task. */
+  readonly taskId?: number | null;
 }
 
 interface TaskItem {
   readonly id: string;
   readonly title: string;
   readonly status: string;
-  readonly description?: string;
-  readonly goal?: string;
+  readonly description: string;
+  readonly goal: string;
   readonly result: string | null;
   readonly tokensIn?: number;
   readonly tokensOut?: number;
   readonly turns?: number;
   readonly plan?: readonly { text: string; state: string }[];
-  readonly goals?: readonly { text: string; met: boolean }[];
+  readonly goals: readonly { text: string; met: boolean }[];
   readonly question?: string | null;
   /** The note of an ended task: the reason it ended. */
   readonly note?: string | null;
   /** The chat session that ran the task, so a retry can name it. */
   readonly sessionFileId?: string | null;
+  readonly createdAt: string;
+  readonly dispatchedAt?: string;
+  readonly settledAt?: string | null;
+  /** `user` or `agent`. An agent task names its parent while it has one. */
+  readonly origin?: string;
+  readonly parentTaskId?: string | null;
+  /** The caps of the record. A null cap never binds. The ask limit takes the default of the workspace. */
+  readonly maxTokens: number | null;
+  readonly maxTurns: number | null;
+  readonly timeoutMs: number | null;
+  readonly maxAsks: number | null;
+  /** The place of the record in the queue, from zero to the maximum. */
+  readonly priority: number;
+  /** The group of the record. An empty string means none. */
+  readonly category: string;
+  /** The absolute folder the session of the task works in. Null means the workspace directory. */
+  readonly workPath: string | null;
 }
 
-interface ChatSessionDto {
+/** One scheduled job, as the server lists it. The runs are the latest fires, the oldest first. */
+interface JobItem {
   readonly id: string;
   readonly title: string;
+  readonly enabled: boolean;
+  readonly schedule: JobSchedule;
+  readonly nextRunAt: string | null;
+  readonly lastRunAt: string | null;
+  readonly lastError: string | null;
+  readonly runCount?: number;
+  readonly runs: readonly { readonly scheduledAt: string; readonly state: string; readonly taskId: string | null }[];
   readonly createdAt: string;
-  /** The entries of the chat in the shape the engine stores them: a reply carries its reasoning
-   * and its tool calls, and a tool result carries the call it answers. */
-  readonly entries: readonly CoreChatEntry[];
-  /** The system prompt the chat bound on its first message, when it sent one. */
-  readonly systemPrompt?: { sourceIds: readonly string[]; title: string; text: string };
-  /** The draft task the chat waits for. Its first send dispatches the task into the chat. */
-  readonly waitingTaskId?: string;
-  /** The provider account and the model the chat bound on its first message, when it sent one. */
-  readonly boundProviderId?: string;
-  readonly boundModel?: string;
 }
+
+/** One chat session of the phone page: the mirror of the page holds every session, and the `chat`
+ * events of the stream keep them current (`./chat-mirror.ts`). */
+type ChatSessionDto = MirrorChat;
 
 /** One system prompt source of the menu, as the server lists it. */
 interface PromptSourceDto {
@@ -116,6 +154,7 @@ interface StateSnapshot {
   readonly permission?: unknown;
   readonly patches?: unknown;
   readonly tasks?: unknown;
+  readonly jobs?: unknown;
   readonly name?: unknown;
   readonly prompts?: unknown;
 }
@@ -152,6 +191,8 @@ const loginStatus = document.querySelector<HTMLElement>('#login-status');
 
 let bearer = '';
 let streamAbort: AbortController | null = null;
+/** The open chat, a session of the chat mirror. The mirror applies the changes the engine pushes
+ * onto the same object, so the open chat reads its changes. */
 let activeChat: ChatSessionDto | null = null;
 /** The entry indexes of the reasoning disclosures the user opened in the active chat, so they stay
  * open across the re-renders of the chat. */
@@ -164,9 +205,8 @@ const state = {
   permission: { pending: [] as PendingAsk[], rules: [] as unknown[] },
   patches: { patches: [] as PatchItem[], tasks: [] as { id: number; title: string; closedAt: string | null }[] },
   tasks: { records: [] as TaskItem[] },
+  jobs: { jobs: [] as JobItem[] },
 };
-/** The chat sessions of the last read, so the card of an ended task can offer them to a retry. */
-let chatSessions: readonly ChatSessionDto[] = [];
 
 /** Runs one API call with the bearer. Throws with the answer text on a failure. */
 async function api(path: string, init?: RequestInit): Promise<unknown> {
@@ -180,8 +220,51 @@ async function api(path: string, init?: RequestInit): Promise<unknown> {
   return response.json();
 }
 
-/** Applies one state snapshot to the views. */
-function applyState(next: StateSnapshot): void {
+/** The rail drawer of the page. Its rows open the tabs of the page, and its tree lists the workspace
+ * folder over the file routes of the server. */
+const rail = new PhoneRail({
+  asks: () => state.permission.pending,
+  patches: () => state.patches.patches,
+  patchTasks: () => state.patches.tasks,
+  tasks: () => state.tasks.records,
+  jobs: () => state.jobs.jobs,
+  listFolder: async (path) => {
+    const answer = (await api(`/api/files/list?path=${encodeURIComponent(path)}`)) as { entries: readonly { name: string; directory: boolean }[] | null };
+    return answer.entries;
+  },
+  openTab: (subject) => {
+    openTab(subject);
+  },
+  onOpen: () => {
+    setTopHidden(false);
+  },
+});
+rail.start();
+
+/** The chat mirror of the page. Every chat state lives in the worker core: the mirror reads the
+ * list at the entry of the page and on the return of the stream, and the `chat` events of the stream
+ * apply the changes of the engine after. */
+const chatMirror = new ChatMirror(() => api('/api/chat/sessions'), showError);
+chatMirror.subscribe(onChatChange);
+
+/** Counts the permission asks that wait, on the events icon of the top bar. A waiting ask stays in
+ * view while the rail sits closed, like the badge of a chat tab of the workspace page. */
+function updateEventsBadge(): void {
+  const button = document.querySelector<HTMLButtonElement>('[data-rail-tab="events"]');
+  if (!button) {
+    return;
+  }
+  const count = state.permission.pending.length;
+  if (count > 0) {
+    button.dataset.badge = String(count);
+  } else {
+    delete button.dataset.badge;
+  }
+}
+
+/** Applies one state snapshot to the rail and the open tabs. The first frame of the stream also
+ * reads the chat list fresh: the stream returned, so the changes of the meantime ride in the read. */
+function applyState(next: StateSnapshot, refreshTheChats: boolean): void {
   if (next.permission && typeof next.permission === 'object') {
     state.permission = next.permission as typeof state.permission;
   }
@@ -191,6 +274,9 @@ function applyState(next: StateSnapshot): void {
   if (next.tasks && typeof next.tasks === 'object') {
     state.tasks = next.tasks as typeof state.tasks;
   }
+  if (next.jobs && typeof next.jobs === 'object') {
+    state.jobs = next.jobs as typeof state.jobs;
+  }
   // An empty name keeps the app name of the page.
   if (typeof next.name === 'string' && next.name && workspaceName) {
     workspaceName.textContent = next.name;
@@ -198,9 +284,16 @@ function applyState(next: StateSnapshot): void {
   if (Array.isArray(next.prompts)) {
     promptSources = next.prompts as readonly PromptSourceDto[];
   }
-  renderApprovals();
-  renderPatches();
-  renderTasks();
+  rail.refresh('permission');
+  rail.refresh('patches');
+  rail.refresh('tasks');
+  rail.refresh('jobs');
+  updateEventsBadge();
+  renderPermissionBar();
+  renderOpenTabs();
+  if (refreshTheChats) {
+    void refreshChats().catch(showError);
+  }
 }
 
 /** The milliseconds one reconnect waits, the retry hint the server sends. */
@@ -280,27 +373,49 @@ function dispatchFrame(frame: string): void {
   }
   const payload: unknown = JSON.parse(dataLines.join('\n'));
   if (event === 'state') {
-    applyState(payload as StateSnapshot);
+    applyState(payload as StateSnapshot, true);
+    return;
+  }
+  if (event === 'chat') {
+    // One change of a chat the engine pushed: the mirror applies it, and the views render it.
+    chatMirror.readAndReceive(payload);
     return;
   }
   if (event === 'permission') {
     if (payload && typeof payload === 'object') {
       state.permission = payload as typeof state.permission;
-      renderApprovals();
+      rail.refresh('permission');
+      updateEventsBadge();
+      renderPermissionBar();
+      renderOpenTabs('approval');
     }
     return;
   }
   if (event === 'patches') {
     if (payload && typeof payload === 'object') {
       state.patches = payload as typeof state.patches;
-      renderPatches();
+      rail.refresh('patches');
+      renderOpenTabs('patch');
     }
     return;
   }
   if (event === 'tasks') {
     if (payload && typeof payload === 'object') {
       state.tasks = payload as typeof state.tasks;
-      renderTasks();
+      rail.refresh('tasks');
+      renderOpenTabs('task', 'job');
+      if (activeChat?.waitingTaskId) {
+        renderChatScroll(activeChat);
+        renderTurnControls(activeChat);
+      }
+    }
+    return;
+  }
+  if (event === 'jobs') {
+    if (payload && typeof payload === 'object') {
+      state.jobs = payload as typeof state.jobs;
+      rail.refresh('jobs');
+      renderOpenTabs('job');
     }
   }
 }
@@ -313,7 +428,7 @@ function setConnection(text: string): void {
   }
 }
 
-/** Shows the login view with one status line. */
+/** Shows the login view with one status line. The rail closes with the remote view. */
 function showLogin(message?: string): void {
   if (loginView) {
     loginView.hidden = false;
@@ -321,6 +436,7 @@ function showLogin(message?: string): void {
   if (remoteView) {
     remoteView.hidden = true;
   }
+  rail.close();
   if (loginStatus && message) {
     loginStatus.textContent = message;
   }
@@ -335,123 +451,322 @@ async function enterRemote(): Promise<void> {
     remoteView.hidden = false;
   }
   try {
-    applyState((await api('/api/state')) as StateSnapshot);
+    // The chats read once the stream answers: its first frame carries the state and orders the read.
+    applyState((await api('/api/state')) as StateSnapshot, false);
   } catch (error) {
     showLogin(error instanceof Error ? error.message : String(error));
     return;
   }
+  // The chats tab shows on entry: its section opens, and the stream brings its list.
+  showTab(CHATS_TAB);
   openStream();
 }
 
-/** Renders the approvals view. */
-function renderApprovals(): void {
-  const view = document.querySelector<HTMLElement>('#view-approvals');
-  if (!view) {
+/** The chats tab of the strip. Its section keeps the id it always had. */
+const CHATS_TAB = 'chats';
+
+/** One tab a rail row opened: the subject of the row, its tab in the strip, and the section that
+ * shows it. */
+interface OpenTab {
+  readonly id: string;
+  readonly kind: RailSubject['kind'];
+  /** The key of the subject: the id of the record, or the path of the file. */
+  readonly key: string;
+  readonly group: HTMLSpanElement;
+  readonly label: HTMLButtonElement;
+  readonly section: HTMLElement;
+  /** The content a file tab loaded, so a re-render of the strip shows it without another read. */
+  content: HTMLElement | null;
+}
+
+/** The tabs the rail rows opened, in open order. */
+const openTabs: OpenTab[] = [];
+
+/** The number the next tab takes. */
+let nextTabNumber = 0;
+
+/** The id of the tab that shows. */
+let activeTabId = CHATS_TAB;
+
+/** Opens the tab of one rail row subject: the tab that already holds it activates, and a new
+ * subject takes a new tab at the left of the strip. */
+function openTab(subject: RailSubject): void {
+  const key = subject.kind === 'file' ? subject.path : subject.kind === 'new-task' ? 'new-task' : String(subject.id);
+  let tab = openTabs.find((candidate) => candidate.kind === subject.kind && candidate.key === key);
+  if (!tab) {
+    nextTabNumber += 1;
+    const id = `tab-${String(nextTabNumber)}`;
+    const group = document.createElement('span');
+    group.className = 'tab-group';
+    const label = document.createElement('button');
+    label.type = 'button';
+    label.className = 'tab';
+    label.addEventListener('click', () => {
+      showTab(id);
+    });
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'close';
+    close.textContent = '×';
+    close.title = 'Close the tab';
+    close.addEventListener('click', () => {
+      closeTab(id);
+    });
+    group.append(label, close);
+    const section = document.createElement('section');
+    section.id = `view-${id}`;
+    section.hidden = true;
+    tab = { id, kind: subject.kind, key, group, label, section, content: null };
+    openTabs.push(tab);
+    document.querySelector<HTMLElement>('#open-tabs')?.append(group);
+    remoteView?.append(section);
+  }
+  renderTab(tab);
+  showTab(tab.id);
+}
+
+/** Closes one tab. A closed tab drops any unsaved edit form input in memory, like Cancel. The chats
+ * tab shows when the closed tab was the one that showed. */
+function closeTab(id: string): void {
+  const index = openTabs.findIndex((candidate) => candidate.id === id);
+  if (index < 0) {
     return;
   }
-  view.replaceChildren();
-  const asks = [...state.permission.pending].sort((left, right) => left.createdAt - right.createdAt);
-  if (asks.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'status';
-    empty.textContent = 'No permission ask waits.';
-    view.append(empty);
-    return;
+  const [tab] = openTabs.splice(index, 1);
+  if (tab && editingTaskId && tab.section.querySelector('form.task-edit')) {
+    taskDrafts.delete(editingTaskId);
+    editingTaskId = null;
   }
-  for (const ask of asks) {
-    const card = document.createElement('div');
-    card.className = 'card';
-    const text = document.createElement('p');
-    text.textContent = ask.command ?? `${ask.principal} asks to ${ask.action} ${ask.target}`;
-    card.append(text);
-    if (ask.command) {
-      const pre = document.createElement('pre');
-      pre.textContent = ask.command;
-      card.append(pre);
-    }
-    const row = document.createElement('div');
-    row.className = 'row';
-    const approve = document.createElement('button');
-    approve.className = 'approve';
-    approve.textContent = 'Approve';
-    approve.addEventListener('click', () => {
-      void api('/api/permission/resolve', { method: 'POST', body: JSON.stringify({ id: ask.id, approve: true, remember: false }) }).catch(showError);
-    });
-    const deny = document.createElement('button');
-    deny.className = 'deny';
-    deny.textContent = 'Deny';
-    deny.addEventListener('click', () => {
-      void api('/api/permission/resolve', { method: 'POST', body: JSON.stringify({ id: ask.id, approve: false, remember: false }) }).catch(showError);
-    });
-    row.append(approve, deny);
-    card.append(row);
-    view.append(card);
+  tab?.group.remove();
+  tab?.section.remove();
+  if (activeTabId === id) {
+    showTab(CHATS_TAB);
   }
 }
 
-/** Renders the patches view. */
-function renderPatches(): void {
-  const view = document.querySelector<HTMLElement>('#view-patches');
-  if (!view) {
-    return;
-  }
-  view.replaceChildren();
-  const waiting = state.patches.patches.filter((patch) => patch.state === 'pending' || patch.state === 'conflicted');
-  if (waiting.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'status';
-    empty.textContent = 'No patch waits for review.';
-    view.append(empty);
-    return;
-  }
-  for (const patch of waiting) {
-    const card = document.createElement('div');
-    card.className = 'card';
-    const title = document.createElement('p');
-    title.textContent = patch.path;
-    card.append(title);
-    if (patch.comment) {
-      const note = document.createElement('p');
-      note.className = 'muted';
-      note.textContent = patch.comment;
-      card.append(note);
+/** Re-renders the open tabs of the named kinds, or every open tab, from the state of the page. A tab
+ * keeps its scroll position, and a file tab keeps its content. */
+function renderOpenTabs(...kinds: readonly RailSubject['kind'][]): void {
+  for (const tab of openTabs) {
+    if (kinds.length === 0 || kinds.includes(tab.kind)) {
+      renderTab(tab);
     }
-    card.append(buildDiff(patch.patch, patch.path));
-    const row = document.createElement('div');
-    row.className = 'row';
-    const apply = document.createElement('button');
-    apply.className = 'approve';
-    apply.textContent = 'Apply';
-    apply.addEventListener('click', () => {
-      void api('/api/patch/apply', { method: 'POST', body: JSON.stringify({ id: patch.id }) }).catch(showError);
-    });
-    const deny = document.createElement('button');
-    deny.className = 'deny';
-    deny.textContent = 'Deny';
-    deny.addEventListener('click', () => {
-      const comment = window.prompt('Comment for the agent (optional)');
-      void api('/api/patch/deny', { method: 'POST', body: JSON.stringify({ id: patch.id, comment }) }).catch(showError);
-    });
-    row.append(apply, deny);
-    card.append(row);
-    view.append(card);
   }
 }
 
-/** Builds the body of one task card: the status and the title, the brief, and the goal. */
-function taskCardBody(task: TaskItem): HTMLElement {
-  const body = document.createElement('div');
-  body.className = 'task-card-body';
+/** Fills one tab from the state of the page and names it. A file tab reads its file once. */
+function renderTab(tab: OpenTab): void {
+  // Keep an already-mounted edit form in place while the user interacts with it, so a background
+  // task event does not drop focus.
+  if (
+    editingTaskId &&
+    (tab.kind === 'task' || tab.kind === 'job') &&
+    tab.section.querySelector('form.task-edit') &&
+    tab.section.contains(document.activeElement)
+  ) {
+    return;
+  }
+  const scrollTop = tab.section.scrollTop;
+  let title: string;
+  let content = tab.content;
+  if (tab.kind === 'approval') {
+    const ask = state.permission.pending.find((candidate) => candidate.id === Number(tab.key));
+    const current = tab.section.querySelector('permission-request');
+    // Keep a pending approval card mounted while its ask still waits, so concurrent permission
+    // updates do not clear a denial explanation or scope choice in progress.
+    if (ask && current instanceof PermissionRequestElement && current.dataset.requestId === String(ask.id)) {
+      return;
+    }
+    content = approvalCard(ask);
+    title = ask ? ask.action : 'Approval';
+  } else if (tab.kind === 'patch') {
+    const patch = state.patches.patches.find((candidate) => candidate.id === Number(tab.key));
+    content = patchCard(patch);
+    title = patch ? (patch.path.split('/').at(-1) ?? patch.path) : 'Patch';
+  } else if (tab.kind === 'task') {
+    const task = state.tasks.records.find((candidate) => candidate.id === tab.key);
+    content = taskCard(task);
+    title = task?.title ?? 'Task';
+  } else if (tab.kind === 'new-task') {
+    title = 'New task';
+    if (content && tab.section.firstElementChild === content) {
+      return;
+    }
+    if (!content) {
+      content = newTaskCard(tab.id);
+      tab.content = content;
+    }
+  } else if (tab.kind === 'job') {
+    const job = state.jobs.jobs.find((candidate) => candidate.id === tab.key);
+    content = jobCard(job);
+    title = job?.title ?? 'Job';
+  } else {
+    title = tab.key.split('/').at(-1) ?? tab.key;
+    if (!content) {
+      // The file reads once. A refused or missing file shows its reason in the tab.
+      content = document.createElement('div');
+      content.className = 'card';
+      content.textContent = 'Loading…';
+      tab.content = content;
+      void loadFile(tab, tab.key);
+    }
+  }
+  tab.section.replaceChildren(...(content ? [content] : []));
+  setScrollTop(tab.section, scrollTop);
+  tab.label.textContent = title;
+  tab.label.title = title;
+}
+
+/** Loads one file of the workspace into its tab: markdown renders, code highlights through the text
+ * stack, and every other text shows plain. */
+async function loadFile(tab: OpenTab, path: string): Promise<void> {
+  const card = tab.content;
+  if (!card) {
+    return;
+  }
+  try {
+    const answer = (await api(`/api/files/read?path=${encodeURIComponent(path)}`)) as { text?: string; binary?: boolean };
+    card.className = answer.binary ? 'card' : 'file-view-card';
+    card.replaceChildren(fileBody(path, answer));
+  } catch (error) {
+    card.className = 'card';
+    card.textContent = error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** Builds the body of one file: a note for a binary file, the markdown of a readme, or the text with
+ * the token runs of its grammar. */
+function fileBody(path: string, answer: { text?: string; binary?: boolean }): HTMLElement {
+  if (answer.binary) {
+    const note = document.createElement('p');
+    note.className = 'status';
+    note.textContent = 'The file is binary.';
+    return note;
+  }
+  const text = answer.text ?? '';
+  if (/\.md$/i.test(path)) {
+    const body = document.createElement('div');
+    body.className = 'md-body file-view md';
+    renderMarkdown(body, text);
+    return body;
+  }
+  const pre = document.createElement('pre');
+  pre.className = 'file-view';
+  appendCodeRuns(pre, text, languageOfPath(path));
+  return pre;
+}
+
+/** Builds the shared permission card of one ask, the `permission-request` element of the app. Its
+ * answer reaches the gate with the scope of the card, and the outcome reaches the feed of the rail
+ * before the call, the way the workspace page notes it. */
+function permissionCard(ask: PendingAsk): PermissionRequestElement {
+  const card = document.createElement('permission-request') as PermissionRequestElement;
+  card.request = ask;
+  card.addEventListener('permission-resolve', (event: Event) => {
+    const detail = (event as CustomEvent<PermissionResolveDetail>).detail;
+    rail.noteResolution(detail.id, detail.approve);
+    void api('/api/permission/resolve', { method: 'POST', body: JSON.stringify(detail) }).catch(showError);
+  });
+  return card;
+}
+
+/** Builds the tab of one ask: the shared permission card, with its scope select and its parsed
+ * command. An ask that left the queue, for example through an answer on the workspace page, reads
+ * as resolved. */
+function approvalCard(ask: PendingAsk | undefined): HTMLElement {
+  const card = document.createElement('div');
+  card.className = 'card';
+  if (!ask) {
+    const line = document.createElement('p');
+    line.className = 'muted';
+    line.textContent = 'The permission ask is resolved.';
+    card.append(line);
+    return card;
+  }
+  card.classList.add('approval-card');
+  card.append(permissionCard(ask));
+  return card;
+}
+
+/** Builds the review card of one patch proposal: the file, the comment, and the diff. A patch that
+ * waits carries its two answers. A settled patch reads as read-only under its state. */
+function patchCard(patch: PatchItem | undefined): HTMLElement {
+  const card = document.createElement('div');
+  card.className = 'card';
+  if (!patch) {
+    const line = document.createElement('p');
+    line.className = 'muted';
+    line.textContent = 'The patch record is gone.';
+    card.append(line);
+    return card;
+  }
+  const title = document.createElement('p');
+  title.textContent = patch.path;
+  card.append(title);
+  const waiting = patch.state === 'pending' || patch.state === 'conflicted';
+  if (patch.comment) {
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = patch.comment;
+    card.append(note);
+  }
+  if (patch.state === 'conflicted') {
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = 'The apply failed: the file changed under the patch.';
+    card.append(note);
+  } else if (!waiting) {
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = patch.state === 'applied' ? 'Applied.' : patch.state === 'denied' ? 'Denied.' : 'Dismissed.';
+    card.append(note);
+  }
+  card.append(buildDiff(patch.patch, patch.path));
+  if (!waiting) {
+    return card;
+  }
+  const row = document.createElement('div');
+  row.className = 'row';
+  const apply = document.createElement('button');
+  apply.className = 'approve';
+  apply.textContent = 'Apply';
+  apply.addEventListener('click', () => {
+    void api('/api/patch/apply', { method: 'POST', body: JSON.stringify({ id: patch.id }) }).catch(showError);
+  });
+  const deny = document.createElement('button');
+  deny.className = 'deny';
+  deny.textContent = 'Deny';
+  deny.addEventListener('click', () => {
+    const comment = window.prompt('Comment for the agent (optional)');
+    void api('/api/patch/deny', { method: 'POST', body: JSON.stringify({ id: patch.id, comment }) }).catch(showError);
+  });
+  row.append(apply, deny);
+  card.append(row);
+  return card;
+}
+
+/** Builds the head of one task card: the status and the title. In the edit state, the status control
+ * is the hand status select of the edit form. */
+function taskCardHead(task: TaskItem, statusControl: HTMLElement | null = null): HTMLElement {
   const head = document.createElement('div');
   head.className = 'task-card-head';
-  const badge = document.createElement('span');
-  badge.className = 'task-card-badge';
-  badge.textContent = task.status;
+  const badge = statusControl ?? document.createElement('span');
+  if (!statusControl) {
+    badge.className = 'task-card-badge';
+    badge.textContent = task.status;
+  }
   const title = document.createElement('span');
   title.className = 'task-card-title';
   title.textContent = task.title;
   head.append(badge, title);
-  body.append(head);
+  return head;
+}
+
+/** Builds the body of one task card: the head, the brief, and the goal. */
+function taskCardBody(task: TaskItem, statusControl: HTMLElement | null = null): HTMLElement {
+  const body = document.createElement('div');
+  body.className = 'task-card-body';
+  body.append(taskCardHead(task, statusControl));
   if (task.description) {
     const description = document.createElement('div');
     description.className = 'md-body task-card-description';
@@ -512,10 +827,10 @@ function buildRetryControl(task: TaskItem): HTMLElement {
   row.className = 'row';
   const select = document.createElement('select');
   select.append(new Option('New session', ''));
-  for (const session of chatSessions) {
+  for (const session of chatMirror.list()) {
     select.append(new Option(session.title, session.id));
   }
-  if (task.sessionFileId && chatSessions.some((session) => session.id === task.sessionFileId)) {
+  if (task.sessionFileId && chatMirror.byFileId(task.sessionFileId)) {
     select.value = task.sessionFileId;
   }
   const retry = document.createElement('button');
@@ -523,51 +838,108 @@ function buildRetryControl(task: TaskItem): HTMLElement {
   retry.textContent = 'Retry';
   retry.addEventListener('click', () => {
     const body = JSON.stringify({ id: task.id, mode: select.value ? 'session' : 'new-session', sessionFileId: select.value || null });
-    void api('/api/task/retry', { method: 'POST', body }).then(refreshChats).catch(showError);
+    void api('/api/task/retry', { method: 'POST', body }).catch(showError);
   });
   row.append(select, retry);
   return row;
 }
 
-/** Renders the tasks view: the draft tasks with their new-session action, the ended tasks with
- * their retry control, then the reviews. */
-function renderTasks(): void {
-  const view = document.querySelector<HTMLElement>('#view-tasks');
-  if (!view) {
-    return;
+/** The id of the record in its edit form. Null while no task tab edits. */
+let editingTaskId: string | null = null;
+
+/** The typed drafts of the task edit forms, keyed by record id, so a re-render of a tab keeps the
+ * typed text. */
+const taskDrafts = new Map<string, TaskDraft>();
+
+/** Closes the edit form of one record and drops its draft. */
+function closeTaskEdit(id: string): void {
+  taskDrafts.delete(id);
+  editingTaskId = null;
+  renderOpenTabs('task', 'job');
+}
+
+/** Builds the card of the new-task tab: the create form under a draft header. Saving closes the
+ * create tab and opens the new record's tab; Cancel or closing the tab drops the unsaved form input. */
+function newTaskCard(tabId: string): HTMLElement {
+  const card = document.createElement('div');
+  card.className = 'card task-card';
+  const head = document.createElement('div');
+  head.className = 'task-card-head';
+  const badge = document.createElement('span');
+  badge.className = 'task-card-badge';
+  badge.textContent = 'draft';
+  const title = document.createElement('span');
+  title.className = 'task-card-title';
+  title.textContent = 'New task';
+  head.append(badge, title);
+  card.append(
+    head,
+    buildTaskCreateForm({
+      create: async (input) => {
+        const answer = (await api('/api/task/create', {
+          method: 'POST',
+          body: JSON.stringify({ input }),
+        })) as { task?: TaskItem };
+        closeTab(tabId);
+        const created = answer.task;
+        if (created && typeof created.id === 'string') {
+          if (!state.tasks.records.some((candidate) => candidate.id === created.id)) {
+            state.tasks.records = [...state.tasks.records, created];
+            rail.refresh('tasks');
+          }
+          openTab({ kind: 'task', id: created.id });
+        }
+      },
+      cancel: () => {
+        closeTab(tabId);
+      },
+    }),
+  );
+  return card;
+}
+
+/** Builds the card of one task record, the way the task board shows its record: the body, then the
+ * action of its status and the edit action. A blocked task asks its question, a draft opens a new
+ * session for it, a task that failed or ended by a limit retries, and a review accepts or returns.
+ * A record in its edit state shows the edit form alone, under the status select of the card head. */
+function taskCard(task: TaskItem | undefined): HTMLElement {
+  const card = document.createElement('div');
+  card.className = 'card task-card';
+  if (!task) {
+    const line = document.createElement('p');
+    line.className = 'muted';
+    line.textContent = 'The task record is gone.';
+    card.append(line);
+    return card;
   }
-  view.replaceChildren();
-  const drafts = state.tasks.records.filter((task) => task.status === 'draft');
-  const blocked = state.tasks.records.filter((task) => task.status === 'blocked' && task.question);
-  const ended = state.tasks.records.filter((task) => task.status === 'failed' || task.status === 'exhausted' || task.status === 'timeout');
-  const reviews = state.tasks.records.filter((task) => task.status === 'review');
-  if (drafts.length === 0 && blocked.length === 0 && ended.length === 0 && reviews.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'status';
-    empty.textContent = 'No draft task, no question, no ended task, and no review wait.';
-    view.append(empty);
-    return;
-  }
-  // A blocked task asks its question here, like the task board does.
-  for (const task of blocked) {
-    const card = document.createElement('div');
-    card.className = 'card task-card';
-    card.append(taskCardBody(task));
+  if (editingTaskId === task.id) {
+    const draft = taskDraftOf(task, taskDrafts);
+    // The card in its edit state shows the form alone under its head, like the board.
+    card.append(taskCardHead(task, buildStatusChoice(task, draft)));
     card.append(
-      buildTaskAskCard(task.question ?? '', (answer) => {
-        void api('/api/task/answer', { method: 'POST', body: JSON.stringify({ id: task.id, answer }) })
-          .then(refreshChats)
-          .catch(showError);
+      buildTaskEditForm(task, draft, {
+        save: async (input) => {
+          await api('/api/task/update', { method: 'POST', body: JSON.stringify({ id: task.id, input }) });
+          closeTaskEdit(task.id);
+        },
+        cancel: () => {
+          closeTaskEdit(task.id);
+        },
       }),
     );
-    view.append(card);
+    return card;
   }
-  for (const task of drafts) {
-    const card = document.createElement('div');
-    card.className = 'card task-card';
-    card.append(taskCardBody(task));
-    const row = document.createElement('div');
-    row.className = 'row';
+  card.append(taskCardBody(task));
+  const row = document.createElement('div');
+  row.className = 'row';
+  const edit = document.createElement('button');
+  edit.textContent = 'Edit';
+  edit.addEventListener('click', () => {
+    editingTaskId = task.id;
+    renderOpenTabs('task', 'job');
+  });
+  row.append(edit);
+  if (task.status === 'draft') {
     const start = document.createElement('button');
     start.className = 'primary';
     start.textContent = 'New session';
@@ -575,30 +947,20 @@ function renderTasks(): void {
       openTaskChat(task.id);
     });
     row.append(start);
-    card.append(row);
-    view.append(card);
   }
+  card.append(row);
   // A task that failed, or ended by a limit, retries here on the session its picker names, like the task board.
-  for (const task of ended) {
-    const card = document.createElement('div');
-    card.className = 'card task-card';
-    card.append(taskCardBody(task));
+  if (task.status === 'failed' || task.status === 'exhausted' || task.status === 'timeout') {
     card.append(buildRetryControl(task));
-    view.append(card);
   }
-  for (const task of reviews) {
-    const card = document.createElement('div');
-    card.className = 'card';
-    const title = document.createElement('p');
-    title.textContent = task.title;
-    card.append(title);
+  if (task.status === 'review') {
     if (task.result) {
       const pre = document.createElement('pre');
       pre.textContent = task.result;
       card.append(pre);
     }
-    const row = document.createElement('div');
-    row.className = 'row';
+    const reviewRow = document.createElement('div');
+    reviewRow.className = 'row';
     const accept = document.createElement('button');
     accept.className = 'approve';
     accept.textContent = 'Accept';
@@ -610,22 +972,115 @@ function renderTasks(): void {
     back.addEventListener('click', () => {
       void api('/api/task/return', { method: 'POST', body: JSON.stringify({ id: task.id }) }).catch(showError);
     });
-    row.append(accept, back);
-    card.append(row);
-    view.append(card);
+    reviewRow.append(accept, back);
+    card.append(reviewRow);
   }
+  // A blocked task asks its question here, like the task board does.
+  if (task.status === 'blocked' && task.question) {
+    card.append(
+      buildTaskAskCard(task.question, (answer) => {
+        void api('/api/task/answer', { method: 'POST', body: JSON.stringify({ id: task.id, answer }) }).catch(showError);
+      }),
+    );
+  }
+  return card;
 }
 
+/** Reads one instant as a clock time with its date, for the fires of a job. */
+function clockWithDate(instant: string): string {
+  return new Date(instant).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+/** Builds the card of one scheduled job: its state, its schedule, its fires, and the record of its
+ * latest fire under it. The pause, the resume, and the removal live here, because a touch screen
+ * holds no right click for the menu of the workspace rail. */
+function jobCard(job: JobItem | undefined): HTMLElement {
+  const stack = document.createElement('div');
+  stack.className = 'tab-stack';
+  const card = document.createElement('div');
+  card.className = 'card job-card';
+  stack.append(card);
+  if (!job) {
+    const line = document.createElement('p');
+    line.className = 'muted';
+    line.textContent = 'The job is gone.';
+    card.append(line);
+    return stack;
+  }
+  const head = document.createElement('div');
+  head.className = 'task-card-head';
+  const badge = document.createElement('span');
+  badge.className = 'task-card-badge';
+  badge.textContent = job.enabled ? 'enabled' : 'paused';
+  const title = document.createElement('span');
+  title.className = 'task-card-title';
+  title.textContent = job.title;
+  head.append(badge, title);
+  card.append(head);
+  const line = (text: string, className = 'task-card-goal'): void => {
+    const note = document.createElement('p');
+    note.className = className;
+    note.textContent = text;
+    card.append(note);
+  };
+  line(`Schedule: ${scheduleLabel(job.schedule)}`);
+  if (!job.enabled) {
+    line('The job is paused.');
+  } else {
+    line(job.nextRunAt ? `Next fire: ${clockWithDate(job.nextRunAt)}` : 'No next fire.');
+  }
+  if (job.lastRunAt) {
+    line(`Last fire: ${clockWithDate(job.lastRunAt)}`);
+  }
+  if (job.lastError) {
+    line(`Last fire failed: ${job.lastError}`, 'task-card-goal error');
+  }
+  line(`${String(job.runCount ?? job.runs.length)} fires`);
+  const row = document.createElement('div');
+  row.className = 'row';
+  const toggle = document.createElement('button');
+  toggle.textContent = job.enabled ? 'Pause job' : 'Resume job';
+  toggle.addEventListener('click', () => {
+    void api('/api/job/enabled', { method: 'POST', body: JSON.stringify({ id: job.id, enabled: !job.enabled }) }).catch(showError);
+  });
+  const remove = document.createElement('button');
+  remove.className = 'deny';
+  remove.textContent = 'Remove job';
+  remove.addEventListener('click', () => {
+    if (window.confirm('Remove the job? The records its fires created stay.')) {
+      void api('/api/job/remove', { method: 'POST', body: JSON.stringify({ id: job.id }) }).catch(showError);
+    }
+  });
+  row.append(toggle, remove);
+  card.append(row);
+  // The record of the latest fire that created one sits under the job.
+  const last = [...job.runs].reverse().find((run) => run.taskId);
+  const record = last?.taskId ? state.tasks.records.find((candidate) => candidate.id === last.taskId) : undefined;
+  if (record) {
+    stack.append(taskCard(record));
+  }
+  return stack;
+}
+
+/** The session drop-down of the open chat, so a title change renames its option in place. */
+let chatPicker: HTMLSelectElement | null = null;
+
 /** Renders the chats view: the session list while no chat opens, then one drop-down above the
-   chat, so the chat keeps the room. The list holds every chat of the engine, so a session that
-   left the engine closes here too. */
-function renderChats(sessions: readonly ChatSessionDto[]): void {
-  activeChat = sessions.find((session) => session.id === activeChat?.id) ?? null;
+ chat, so the chat keeps the room. The list holds every chat of the engine from the chat mirror, so
+ a session that left the engine closes here too. */
+function renderChats(): void {
+  activeChat = activeChat ? chatMirror.byFileId(activeChat.id) : null;
+  const sessions = chatMirror.list();
   const view = document.querySelector<HTMLElement>('#view-chats');
   if (!view) {
     return;
   }
   view.replaceChildren();
+  chatPicker = null;
+  chatScroll = null;
+  chatPermissionBar = null;
+  chatInput = null;
+  chatStop = null;
   if (!activeChat) {
     const list = document.createElement('div');
     list.className = 'card chat-session-list';
@@ -633,7 +1088,7 @@ function renderChats(sessions: readonly ChatSessionDto[]): void {
     fresh.className = 'chat-session primary';
     fresh.textContent = 'New Session';
     fresh.addEventListener('click', () => {
-      createChat(sessions);
+      createChat();
     });
     list.append(fresh);
     for (const session of sessions) {
@@ -641,7 +1096,7 @@ function renderChats(sessions: readonly ChatSessionDto[]): void {
       button.className = 'chat-session';
       button.textContent = session.title;
       button.addEventListener('click', () => {
-        openChat(sessions, session.id);
+        openChat(session.id);
       });
       list.append(button);
     }
@@ -664,24 +1119,26 @@ function renderChats(sessions: readonly ChatSessionDto[]): void {
   picker.value = activeChat.id;
   picker.addEventListener('change', () => {
     if (picker.value === NEW_SESSION) {
-      createChat(sessions);
+      createChat();
       return;
     }
-    openChat(sessions, picker.value);
+    openChat(picker.value);
   });
+  chatPicker = picker;
   // The drop-down and the button that closes the active session share one row.
   const row = document.createElement('div');
   row.className = 'chat-session-row';
-  row.append(picker, buildCloseButton(sessions));
+  row.append(picker, buildCloseButton());
   view.append(row);
-  renderChat(activeChat);
+  renderActiveChat(view, activeChat);
 }
 
 /** Builds the button that closes the active session, at the right of the session drop-down. The
-   core closes the chat the way the close of a tab does: its session file drops, a task that runs in
-   it settles cancelled, and its running turn stops. The page asks first, because a tap here lands
-   beside the drop-down, and the messages do not come back. The session list shows again after. */
-function buildCloseButton(sessions: readonly ChatSessionDto[]): HTMLButtonElement {
+ core closes the chat the way the close of a tab does: its session file drops, a task that runs in
+ it settles cancelled, and its running turn stops. The page asks first, because a tap here lands
+ beside the drop-down, and the messages do not come back. The pushed close redraws the view, so the
+ session list shows again after. */
+function buildCloseButton(): HTMLButtonElement {
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'chat-session-close';
@@ -691,26 +1148,19 @@ function buildCloseButton(sessions: readonly ChatSessionDto[]): HTMLButtonElemen
     if (!activeChat || !window.confirm(`Close the session "${activeChat.title}"? Its messages are deleted.`)) {
       return;
     }
-    const closed = activeChat;
-    void api('/api/chat/close', { method: 'POST', body: JSON.stringify({ fileId: closed.id }) })
-      .then(refreshChats)
-      .catch((error: unknown) => {
-        showError(error);
-        activeChat = closed;
-        renderChats(sessions);
-      });
+    void api('/api/chat/close', { method: 'POST', body: JSON.stringify({ fileId: activeChat.id }) }).catch(showError);
   });
   return close;
 }
 
-/** Opens one session of a list as the active chat. */
-function openChat(sessions: readonly ChatSessionDto[], id: string): void {
-  const session = sessions.find((candidate) => candidate.id === id);
+/** Opens one session of the mirror as the active chat. */
+function openChat(id: string): void {
+  const session = chatMirror.byFileId(id);
   if (!session) {
     return;
   }
   activeChat = session;
-  renderChats(sessions);
+  renderChats();
 }
 
 /** Reads the connection menu out of one server answer. Another shape reads as an empty menu. */
@@ -721,45 +1171,39 @@ function readConnectionMenu(value: unknown): ConnectionMenuDto {
   return value as ConnectionMenuDto;
 }
 
-/** Reads the session list and the connection menu, then draws the chats view. */
+/** Reads the chat list and the connection menu fresh, then draws the chats view. The changes the
+ engine pushes render on their own, so a read serves the entry of the page, the return of the
+ stream, and a gap the mirror met. */
 function refreshChats(): Promise<void> {
-  return Promise.all([api('/api/chat/sessions'), api('/api/chat/connections')]).then(([sessions, connections]) => {
+  return Promise.all([chatMirror.load(), api('/api/chat/connections')]).then(([, connections]) => {
     connectionMenu = readConnectionMenu(connections);
-    const next = sessions as readonly ChatSessionDto[];
-    // The pickers of the task cards follow the list, so the tasks view redraws when a chat opened or closed.
-    const changed =
-      next.length !== chatSessions.length || next.some((session, index) => session.id !== chatSessions[index]?.id);
-    chatSessions = next;
-    renderChats(chatSessions);
-    if (changed) {
-      renderTasks();
-    }
+    // The pickers of the task tabs follow the list, so those tabs redraw after a read too.
+    renderOpenTabs('task', 'job');
+    renderChats();
   });
 }
 
-/** Opens one fresh session in the engine as the active chat. The session list reads again after,
- * so the drop-down holds the fresh session. A task id names the draft task the chat waits for. */
-function createChat(sessions: readonly ChatSessionDto[], taskId?: string): void {
+/** Opens one fresh session in the engine as the active chat. The answer holds the whole session, so
+ the mirror takes it at once, and the change the engine pushes repeats it. A task id names the draft
+ task the chat waits for. */
+function createChat(taskId?: string): void {
   api('/api/chat/create', { method: 'POST', body: JSON.stringify(taskId ? { taskId } : {}) })
     .then((session) => {
-      activeChat = session as ChatSessionDto;
-      return refreshChats();
+      const chat = chatMirror.adopt(session);
+      if (!chat) {
+        throw new Error('The server answered the new chat with an invalid shape.');
+      }
+      activeChat = chat;
+      renderChats();
     })
-    .catch((error: unknown) => {
-      showError(error);
-      renderChats(sessions);
-    });
+    .catch(showError);
 }
 
 /** Opens a new chat that waits for one draft task, and shows it in the chats tab. The send of that
- * chat dispatches the task. */
+ chat dispatches the task. */
 function openTaskChat(taskId: string): void {
-  api('/api/chat/create', { method: 'POST', body: JSON.stringify({ taskId }) })
-    .then((session) => {
-      activeChat = session as ChatSessionDto;
-      showTab('chats');
-    })
-    .catch(showError);
+  createChat(taskId);
+  showTab(CHATS_TAB);
 }
 
 /** The live selects of the setup card of one chat, so a send reads the picks they hold. A select
@@ -774,6 +1218,63 @@ interface SetupControls {
 
 /** The selects that are off, for a chat past its setup. */
 const NO_SETUP: SetupControls = { provider: null, model: null, prompt: null };
+
+/** The live parts of the open chat. The message area and the permission bar re-render on the changes
+ * of the chat. The composer stays mounted, so a typed message and its focus survive a streamed
+ * reply, and its submit reads the setup selects of the last render of the message area. */
+let chatScroll: HTMLElement | null = null;
+let chatPermissionBar: HTMLElement | null = null;
+let chatInput: HTMLInputElement | null = null;
+let chatStop: HTMLButtonElement | null = null;
+let chatSetup: SetupControls = NO_SETUP;
+
+/** The scroll distance under the latest message that still reads as sitting at the bottom. */
+const CHAT_PIN_THRESHOLD = 48;
+
+/** The throttle of the streamed renders of one chat, like the app: a long stream does not thrash
+ * the message area. */
+const STREAM_RENDER_INTERVAL = 80;
+const streamRenders = new Map<number, number>();
+const streamTimers = new Map<number, number>();
+
+/** Clears the throttle timestamp and any pending trailing render for one chat. */
+function clearStreamRender(chatId: number): void {
+  streamRenders.delete(chatId);
+  const timer = streamTimers.get(chatId);
+  if (timer) {
+    window.clearTimeout(timer);
+    streamTimers.delete(chatId);
+  }
+}
+
+/** True while the message area sits at its latest message, so a change keeps it there. A scroll up
+ * frees the view during a stream. */
+function isPinnedToBottom(scroll: HTMLElement): boolean {
+  return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= CHAT_PIN_THRESHOLD;
+}
+
+/** Tracks the reasoning disclosures the user opens and closes in the message area, so they stay as
+ * left across the re-renders of the chat. The toggle event of a disclosure does not bubble, so the
+ * capture phase of the area catches it. */
+function onDisclosureToggle(event: Event): void {
+  const disclosure = event.target;
+  if (!(disclosure instanceof HTMLDetailsElement)) {
+    return;
+  }
+  if (disclosure.classList.contains('system-prompt')) {
+    promptOpen = disclosure.open;
+    return;
+  }
+  const key = disclosure.closest<HTMLElement>('[data-entry-index]')?.dataset.entryIndex;
+  if (!key) {
+    return;
+  }
+  if (disclosure.open) {
+    openReasoning.add(key);
+  } else {
+    openReasoning.delete(key);
+  }
+}
 
 /** The account the provider select starts on: the held account, the default of the workspace, or
    the first one. */
@@ -987,28 +1488,35 @@ function appendTaskCard(scroll: HTMLElement, task: TaskItem): void {
   scroll.append(card);
 }
 
+/** Reads the index of the assistant entry currently streaming, or -1 while no turn runs. */
+function streamingEntryIndex(session: ChatSessionDto): number {
+  if (!session.running) {
+    return -1;
+  }
+  for (let index = session.entries.length - 1; index >= 0; index -= 1) {
+    if (session.entries[index]?.role === 'assistant') {
+      return index;
+    }
+  }
+  return -1;
+}
+
 /** Places one entry of one chat: the bubble of a request, a reply, or a quiet line, or the card of
  * a tool reply that lost its call. A reply carries its reasoning disclosure and its answer like the
- * app. A persisted empty reply renders nothing. A queued request reads dimmed with its marker and
- * its Send now button, like the app. */
-function appendEntry(scroll: HTMLElement, session: ChatSessionDto, slot: EntrySlot): void {
+ * app. The active reply of a running turn that holds nothing yet reads as the connecting line. A
+ * persisted empty reply renders nothing. A queued request reads dimmed with its marker and its
+ * Send now button, like the app. */
+function appendEntry(scroll: HTMLElement, session: ChatSessionDto, slot: EntrySlot, isStreaming: boolean): void {
   const { index, entry } = slot;
   if (entry.role === 'tool' || (entry.toolName && entry.role !== 'user')) {
     scroll.append(buildToolReplyCard(entry));
     return;
   }
   if (entry.role === 'assistant') {
-    if (!entry.content && !entry.reasoning) {
+    if (!entry.content && !entry.reasoning && !isStreaming) {
       return;
     }
-    const reply = document.createElement('div');
-    reply.dataset.entryIndex = String(index);
-    reply.className = replyBubbleClass('entry assistant', entry);
-    appendReasoning(reply, entry, openReasoning.has(String(index)));
-    if (entry.content) {
-      appendAnswer(reply, entry);
-    }
-    scroll.append(reply);
+    scroll.append(buildAssistantItem(index, entry));
     return;
   }
   const line = document.createElement('div');
@@ -1024,9 +1532,8 @@ function appendEntry(scroll: HTMLElement, session: ChatSessionDto, slot: EntrySl
     sendNow.className = 'queued-send-now';
     sendNow.textContent = 'Send now';
     sendNow.addEventListener('click', () => {
-      void api('/api/chat/send-now', { method: 'POST', body: JSON.stringify({ fileId: session.id, index }) })
-        .then(refreshChats)
-        .catch(showError);
+      // The engine delivers the entry and pushes the change: the stream renders it.
+      void api('/api/chat/send-now', { method: 'POST', body: JSON.stringify({ fileId: session.id, index }) }).catch(showError);
     });
     marker.append(' ', sendNow);
     line.append(marker);
@@ -1059,13 +1566,14 @@ function appendAgentTurn(scroll: HTMLElement, group: Extract<MessageGroup, { kin
  * entries, so a group that starts before them stays out. */
 function appendEntries(scroll: HTMLElement, session: ChatSessionDto): void {
   const first = Math.max(0, session.entries.length - 40);
+  const streamingIndex = streamingEntryIndex(session);
   for (const group of groupChatEntries(session.entries)) {
     const index = group.kind === 'single' ? group.slot.index : group.request.index;
     if (index < first) {
       continue;
     }
     if (group.kind === 'single') {
-      appendEntry(scroll, session, group.slot);
+      appendEntry(scroll, session, group.slot, index === streamingIndex);
     } else if (group.kind === 'agent') {
       appendAgentTurn(scroll, group);
     } else {
@@ -1078,12 +1586,238 @@ function appendEntries(scroll: HTMLElement, session: ChatSessionDto): void {
   }
 }
 
-/** Renders the active chat with its send box, under the session drop-down of the view. */
-function renderChat(session: ChatSessionDto): void {
-  const view = document.querySelector<HTMLElement>('#view-chats');
-  if (!view) {
+/** Builds the item of one assistant entry: its reasoning disclosure and its answer, like the app, or
+ * the connecting line while the turn runs and the first piece has yet to land. The stream renders
+ * rebuild this item in place, so the disclosure keeps the state the user left it in. */
+function buildAssistantItem(index: number, entry: CoreChatEntry): HTMLElement {
+  const reply = document.createElement('div');
+  reply.dataset.entryIndex = String(index);
+  if (!entry.content && !entry.reasoning) {
+    reply.className = 'entry assistant stream-status';
+    reply.textContent = 'Connecting…';
+    return reply;
+  }
+  reply.className = replyBubbleClass('entry assistant', entry);
+  appendReasoning(reply, entry, openReasoning.has(String(index)));
+  if (entry.content) {
+    appendAnswer(reply, entry);
+  }
+  return reply;
+}
+
+/** Rebuilds the options of the session drop-down in place, so a background chat opening or closing
+ * leaves the open chat and its composer mounted. */
+function syncChatPicker(): void {
+  if (!chatPicker || !activeChat) {
     return;
   }
+  chatPicker.replaceChildren();
+  const fresh = document.createElement('option');
+  fresh.value = NEW_SESSION;
+  fresh.textContent = 'New Session';
+  chatPicker.append(fresh);
+  for (const session of chatMirror.list()) {
+    const option = document.createElement('option');
+    option.value = session.id;
+    option.textContent = session.title;
+    chatPicker.append(option);
+  }
+  chatPicker.value = activeChat.id;
+}
+
+/** Renders one state change the engine pushed: the chats view on a list change, and the parts of
+ * the open chat that the change touches. A streamed piece patches its item in place, so an open
+ * disclosure and the composer never fight the stream renders. */
+function onChatChange(change: MirrorChange): void {
+  if (change.kind === 'reload' || change.kind === 'chat' || change.kind === 'closed') {
+    // A chat that opened or closed also changes the sessions the retry pickers of the task tabs offer.
+    renderOpenTabs('task', 'job');
+    if (change.kind !== 'reload' && activeChat && chatPicker) {
+      const current = chatMirror.byFileId(activeChat.id);
+      if (current) {
+        activeChat = current;
+        syncChatPicker();
+        if (change.kind === 'chat' && change.chatId === current.chatId) {
+          renderChatScroll(current);
+          renderTurnControls(current);
+        }
+        return;
+      }
+    }
+    renderChats();
+    return;
+  }
+  const chat = chatMirror.byChatId(change.chatId);
+  if (!chat || chat.id !== activeChat?.id) {
+    // A change of another chat moves nothing in an open chat. The session list and the session
+    // drop-down name the titles, so they update on a meta change.
+    if (chat && change.kind === 'meta') {
+      if (activeChat) {
+        renderChatTitle(chat);
+      } else {
+        renderChats();
+      }
+    }
+    return;
+  }
+  if (change.kind === 'delta') {
+    renderStreamed(chat, change.index, change.entry);
+    return;
+  }
+  // A new entry opens the throttle of the streamed renders, so its first piece shows at once.
+  clearStreamRender(change.chatId);
+  if (change.kind === 'meta') {
+    renderChatTitle(chat);
+    renderChatScroll(chat);
+    renderTurnControls(chat);
+    return;
+  }
+  renderChatScroll(chat);
+}
+
+/** Renames the option of the open chat in the session drop-down, so a title change shows in place. */
+function renderChatTitle(chat: ChatSessionDto): void {
+  const option = chatPicker ? [...chatPicker.options].find((candidate) => candidate.value === chat.id) : undefined;
+  if (option) {
+    option.textContent = chat.title;
+  }
+}
+
+/** Re-renders the message area of the open chat: its setup or its bound state, the card of the task
+ * it waits for, and its entries. The area stays at its latest message while the user sat there, and
+ * keeps its position while they scrolled up. */
+function renderChatScroll(session: ChatSessionDto): void {
+  const scroll = chatScroll;
+  if (!scroll) {
+    return;
+  }
+  const pinned = isPinnedToBottom(scroll);
+  const top = scroll.scrollTop;
+  scroll.replaceChildren();
+  chatSetup = appendChatSetup(scroll, session);
+  const task = waitingTask(session);
+  if (task) {
+    appendTaskCard(scroll, task);
+  }
+  appendEntries(scroll, session);
+  setScrollTop(scroll, pinned ? scroll.scrollHeight : top);
+}
+
+/** Updates the composer for the turn state of the open chat: the Stop button shows while a turn
+ * runs, and the placeholder names the optional message of a chat that waits for a task. */
+function renderTurnControls(session: ChatSessionDto): void {
+  if (chatStop) {
+    chatStop.hidden = !session.running;
+  }
+  if (chatInput) {
+    chatInput.placeholder = waitingTask(session) ? 'Message (optional)' : 'Message';
+  }
+}
+
+/** Renders the pending permission asks above the composer of the open chat, the way the chat tab of
+ * the workspace page does. The open chat shows the asks its own agent turn made, as the shared
+ * permission cards. A bare source carries no owner, so it shows in any chat rather than nowhere.
+ * The asks of the other chats and of the MCP host stay behind: the bar names them, so a waiting
+ * ask is never invisible, and its button opens the events panel of the rail. */
+function renderPermissionBar(): void {
+  const bar = chatPermissionBar;
+  if (!bar) {
+    return;
+  }
+  const chat = activeChat;
+  const asks = state.permission.pending;
+  // A chat tab holds the requests its own turn made. Non-agent sources (for example the MCP host)
+  // stay behind the bar. The bare agent source carries no owner, so it shows in any chat.
+  const mine = chat ?
+    asks.filter((ask) => {
+      if (!isChatAgentSource(ask.source)) {
+        return false;
+      }
+      const owner = chatIdOfAgentSource(ask.source);
+      return owner === null || owner === chat.chatId;
+    }) :
+    [];
+  // Keep already-mounted cards in place so concurrent permission pushes do not drop focus or an
+  // explanation the user is typing beside Deny.
+  const wantedIds = new Set(mine.map((ask) => ask.id));
+  const existing = new Map<number, PermissionRequestElement>();
+  for (const child of [...bar.children]) {
+    if (child instanceof PermissionRequestElement && child.dataset.requestId) {
+      const id = Number(child.dataset.requestId);
+      if (wantedIds.has(id)) {
+        existing.set(id, child);
+        continue;
+      }
+    }
+    child.remove();
+  }
+  for (const ask of mine) {
+    if (!existing.has(ask.id)) {
+      bar.append(permissionCard(ask));
+    }
+  }
+  if (mine.length === 0 && asks.length > 0) {
+    const notice = document.createElement('p');
+    notice.className = 'permission-request-waiting';
+    notice.textContent = 'A permission request waits elsewhere.';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'chat-open-events';
+    open.textContent = 'Answer';
+    open.addEventListener('click', () => {
+      rail.open('events');
+    });
+    const row = document.createElement('div');
+    row.className = 'permission-request-waiting-row';
+    row.append(notice, open);
+    bar.append(row);
+  }
+  bar.hidden = bar.childElementCount === 0;
+}
+
+/** Renders one streamed piece the engine pushed for the open chat. The renders stay throttled, so
+ * a long stream does not thrash the message area, with a trailing render so a mid-stream pause
+ * still shows the latest text. A missing item means the entry changed shape, for example a tool
+ * call joined the reply: the area renders whole then. */
+function renderStreamed(chat: ChatSessionDto, index: number, entry: CoreChatEntry): void {
+  const now = Date.now();
+  const elapsed = now - (streamRenders.get(chat.chatId) ?? 0);
+  if (elapsed < STREAM_RENDER_INTERVAL) {
+    if (!streamTimers.has(chat.chatId)) {
+      const timer = window.setTimeout(() => {
+        streamTimers.delete(chat.chatId);
+        const current = chatMirror.byChatId(chat.chatId);
+        const latest = current?.entries[index];
+        if (current && current.id === activeChat?.id && latest) {
+          renderStreamed(current, index, latest);
+        }
+      }, STREAM_RENDER_INTERVAL - elapsed);
+      streamTimers.set(chat.chatId, timer);
+    }
+    return;
+  }
+  clearStreamRender(chat.chatId);
+  streamRenders.set(chat.chatId, now);
+  const scroll = chatScroll;
+  if (!scroll) {
+    return;
+  }
+  const pinned = isPinnedToBottom(scroll);
+  const item = scroll.querySelector(`:scope > [data-entry-index="${String(index)}"]`);
+  if (!(item instanceof HTMLElement)) {
+    renderChatScroll(chat);
+    return;
+  }
+  item.replaceWith(buildAssistantItem(index, entry));
+  if (pinned) {
+    setScrollTop(scroll, scroll.scrollHeight);
+  }
+}
+
+/** Renders the open chat under the session drop-down: the message area, the permission bar, and
+ * the composer. The composer stays mounted from here on: the changes of the chat re-render the
+ * message area alone, so a typed message and its focus survive a streamed reply. */
+function renderActiveChat(view: HTMLElement, session: ChatSessionDto): void {
   // The open disclosures belong to one chat: another chat renders with every one closed.
   if (session.id !== disclosedChatId) {
     openReasoning.clear();
@@ -1094,68 +1828,53 @@ function renderChat(session: ChatSessionDto): void {
   card.className = 'chat-view';
   const scroll = document.createElement('div');
   scroll.className = 'chat-scroll';
-  // The toggle event of a disclosure does not bubble, so the capture phase of the area catches it.
-  scroll.addEventListener(
-    'toggle',
-    (event) => {
-      const disclosure = event.target;
-      if (!(disclosure instanceof HTMLDetailsElement)) {
-        return;
-      }
-      if (disclosure.classList.contains('system-prompt')) {
-        promptOpen = disclosure.open;
-        return;
-      }
-      const key = disclosure.closest<HTMLElement>('[data-entry-index]')?.dataset.entryIndex;
-      if (!key) {
-        return;
-      }
-      if (disclosure.open) {
-        openReasoning.add(key);
-      } else {
-        openReasoning.delete(key);
-      }
-    },
-    true,
-  );
-  const setup = appendChatSetup(scroll, session);
-  const task = waitingTask(session);
-  if (task) {
-    appendTaskCard(scroll, task);
-  }
-  appendEntries(scroll, session);
-  card.append(scroll);
+  scroll.addEventListener('toggle', onDisclosureToggle, true);
+  const bar = document.createElement('div');
+  bar.className = 'permission-requests';
   const form = document.createElement('form');
   form.id = 'chat-send';
   const input = document.createElement('input');
   input.type = 'text';
-  // A chat that waits for a task sends without a message: the brief of the task is the message.
-  input.placeholder = task ? 'Message (optional)' : 'Message';
+  // Stop ends the running turn of the chat. The streamed part stays, and a notice lands.
+  const stop = document.createElement('button');
+  stop.type = 'button';
+  stop.className = 'chat-stop';
+  stop.textContent = 'Stop';
+  stop.addEventListener('click', () => {
+    void api('/api/chat/stop', { method: 'POST', body: JSON.stringify({ fileId: session.id }) }).catch(showError);
+  });
   const send = document.createElement('button');
   send.type = 'submit';
   send.textContent = 'Send';
-  form.append(input, send);
+  form.append(input, stop, send);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const text = input.value.trim();
-    if (text.length === 0 && !task) {
+    // A chat that waits for a task sends without a message: the brief of the task is the message.
+    if (text.length === 0 && !waitingTask(session)) {
       return;
     }
     input.value = '';
     // The first message of the chat carries the picks its setup card holds.
     const picks = {
-      ...(setup.provider ? { providerId: setup.provider.value } : {}),
-      ...(setup.model ? { model: setup.model.value } : {}),
-      ...(setup.prompt ? { systemPromptIds: setup.prompt() } : {}),
+      ...(chatSetup.provider ? { providerId: chatSetup.provider.value } : {}),
+      ...(chatSetup.model ? { model: chatSetup.model.value } : {}),
+      ...(chatSetup.prompt ? { systemPromptIds: chatSetup.prompt() } : {}),
     };
-    void api('/api/chat/send', { method: 'POST', body: JSON.stringify({ fileId: session.id, text, ...picks }) })
-      .then(refreshChats)
-      .catch(showError);
+    // The engine pushes the message and the reply as they land: the stream renders them.
+    void api('/api/chat/send', { method: 'POST', body: JSON.stringify({ fileId: session.id, text, ...picks }) }).catch(showError);
   });
-  card.append(form);
+  card.append(scroll, bar, form);
   view.append(card);
+  chatScroll = scroll;
+  chatPermissionBar = bar;
+  chatInput = input;
+  chatStop = stop;
   // The chat opens at its latest message, like the app.
-  scroll.scrollTop = scroll.scrollHeight;
+  renderChatScroll(session);
+  setScrollTop(scroll, scroll.scrollHeight);
+  renderPermissionBar();
+  renderTurnControls(session);
 }
 
 /** Shows one error on the login status line. */
@@ -1187,11 +1906,20 @@ function setTopHidden(hidden: boolean): void {
   document.body.classList.toggle('top-hidden', hidden);
 }
 
+/** Moves the scroll position of one container without the page reading it as a scroll of the
+ * user: the top bars stay as they are, and a user scroll right after still moves them. */
+function setScrollTop(element: HTMLElement, top: number): void {
+  element.scrollTop = top;
+  if (element === lastScroller) {
+    lastScrollTop = element.scrollTop;
+  }
+}
+
 /** Hides the top bars while a tab scrolls down, and shows them again while it scrolls up or
-   reaches its top. The scroll event does not bubble, so the capture phase on the remote view
-   hears every tab and the message area of the chat. Two kinds of event move no bar: the first
-   event of a container only sets the baseline, so a tab switch never counts as a scroll, and the
-   slide of the bars moves the scroll position of a view that sits at the end of its range. */
+ * reaches its top. The scroll event does not bubble, so the capture phase on the remote view
+ * hears every tab and the message area of the chat. Two kinds of event move no bar: the first
+ * event of a container only sets the baseline, so a tab switch never counts as a scroll, and the
+ * slide of the bars moves the scroll position of a view that sits at the end of its range. */
 function onRemoteScroll(event: Event): void {
   const scroller = event.target;
   if (!(scroller instanceof HTMLElement)) {
@@ -1227,24 +1955,30 @@ for (const [selector, variable] of [
   new ResizeObserver(measure).observe(bar);
 }
 
-/** Shows one tab of the remote view. The bars return with every tab switch. */
-function showTab(name: string): void {
-  for (const button of document.querySelectorAll<HTMLButtonElement>('nav button')) {
-    button.classList.toggle('active', button.dataset.view === name);
+/** Shows one tab of the strip: the chats tab, or a tab a rail row opened. The bars return with every
+ * tab switch. */
+function showTab(id: string): void {
+  activeTabId = id;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('nav .chat-tab')) {
+    button.classList.toggle('active', id === CHATS_TAB);
+  }
+  for (const tab of openTabs) {
+    tab.group.classList.toggle('active', id === tab.id);
+    if (id === tab.id) {
+      // A tab past the scroll edge of the strip comes into view, like the chat tabs of the app.
+      tab.group.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }
   for (const section of document.querySelectorAll<HTMLElement>('main#remote > section')) {
-    section.hidden = section.id !== `view-${name}`;
+    section.hidden = section.id !== `view-${id}`;
   }
   setTopHidden(false);
-  if (name === 'chats') {
-    void refreshChats().catch(showError);
-  }
 }
 
-// The tab navigation.
-for (const button of document.querySelectorAll<HTMLButtonElement>('nav button')) {
+// The chats tab of the strip. The tabs a rail row opened wire their own click at their creation.
+for (const button of document.querySelectorAll<HTMLButtonElement>('nav .chat-tab')) {
   button.addEventListener('click', () => {
-    showTab(button.dataset.view ?? '');
+    showTab(CHATS_TAB);
   });
 }
 
@@ -1275,8 +2009,10 @@ loginForm?.addEventListener('submit', async (event) => {
   }
 });
 
-// The tool cards of the chats hold the JSON viewer, so the element registers before the first render.
+// The tool cards of the chats and the JSON viewer of their results need their elements, and so do
+// the permission cards of the chats and of the approval tabs: the elements register before the first render.
 JsonViewerElement.define();
+PermissionRequestElement.define();
 
 // The boot: the fragment token pairs at once, a stored bearer tries the stream.
 void (async () => {

@@ -180,12 +180,15 @@ export class WorkerPermissionGate {
    * @param approve True approves the call, false rejects it.
    * @param remember True remembers the decision.
    * @param scope Where the remembered choice lives. The default is the workspace.
+   * @param comment The explanation of a denial, for the agent. It joins the refusal the agent reads.
+   *   An approval carries none.
    */
   async resolveRequest(
     id: number,
     approve: boolean,
     remember: boolean,
     scope: PermissionRememberScope = 'workspace',
+    comment = '',
   ): Promise<void> {
     const request = this.pending.get(id);
     if (!request) {
@@ -219,9 +222,11 @@ export class WorkerPermissionGate {
     if (approve) {
       request.resolve();
     } else {
+      // The explanation of the user joins the refusal, so the agent reads why and changes its way.
+      const explanation = comment ? ` The user explains: ${comment}` : '';
       request.reject(
         new Error(
-          `Permission denied: the user rejected "${request.info.principal}" ${request.info.action} on ${request.info.target}. ` +
+          `Permission denied: the user rejected "${request.info.principal}" ${request.info.action} on ${request.info.target}.${explanation} ` +
             'The call did not run. Do not retry it. Ask the user how to proceed, or continue with something else.',
         ),
       );

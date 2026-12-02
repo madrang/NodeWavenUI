@@ -11,7 +11,17 @@
   <link rel="stylesheet" href="remote.css">
 </head>
 <body>
-  <header><h1 id="workspace-name">NodeWavenUI</h1><span id="connection" class="status">offline</span></header>
+  <header>
+    <h1 id="workspace-name">NodeWavenUI</h1>
+    <!-- The section icons of the left rail of the workspace window. A tap slides the rail in from the left over the page. -->
+    <div class="rail-tabbar">
+      <button class="rail-tab" data-rail-tab="events" type="button" title="Events" aria-label="Events"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <button class="rail-tab" data-rail-tab="files" type="button" title="Files" aria-label="Files"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></button>
+      <button class="rail-tab" data-rail-tab="tasks" type="button" title="Tasks" aria-label="Tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l2 2 4-4M4 17l2 2 4-4M14 7h6M14 17h6"/></svg></button>
+      <button class="rail-tab" data-rail-tab="schedule" type="button" title="Schedule" aria-label="Schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></button>
+    </div>
+    <span id="connection" class="status">offline</span>
+  </header>
   <main id="login" hidden>
     <h2>Pair with the workspace</h2>
     <p class="status">Scan the QR code, or paste the pairing token, or log in with the remote password.</p>
@@ -24,16 +34,47 @@
   </main>
   <main id="remote" hidden>
     <nav>
-      <button data-view="approvals" class="active">Approvals</button>
-      <button data-view="patches">Patches</button>
-      <button data-view="tasks">Tasks</button>
-      <button data-view="chats">Chats</button>
+      <!-- The tabs the rail rows open sit at the left. The chats tab stays pinned at the right. -->
+      <div id="open-tabs"></div>
+      <button data-view="chats" class="chat-tab active">Chats</button>
     </nav>
-    <section id="view-approvals"></section>
-    <section id="view-patches" hidden></section>
-    <section id="view-tasks" hidden></section>
     <section id="view-chats" hidden></section>
   </main>
+  <!-- The rail: the panels of the left rail of the workspace window, over the page. The scrim behind it closes it. -->
+  <aside id="rail" aria-hidden="true">
+    <div class="rail-body">
+      <div class="rail-panel" data-rail-panel="events">
+        <div class="rail-filters">
+          <button class="rail-chip active" data-rail-filter="all" type="button">All</button>
+          <button class="rail-chip" data-rail-filter="pending" type="button">Pending</button>
+          <button class="rail-chip" data-rail-filter="completed" type="button">Completed</button>
+        </div>
+        <div id="rail-event-list" class="rail-scroll"></div>
+        <footer class="rail-foot">
+          <span id="rail-event-count" class="rail-foot-note"></span>
+        </footer>
+      </div>
+      <div class="rail-panel" data-rail-panel="files" hidden>
+        <div id="rail-file-tree" class="rail-scroll"></div>
+      </div>
+      <div class="rail-panel" data-rail-panel="tasks" hidden>
+        <div class="rail-actions">
+          <button id="rail-task-create" class="primary" type="button">New task</button>
+        </div>
+        <div id="rail-task-list" class="rail-scroll"></div>
+        <footer class="rail-foot">
+          <span id="rail-task-count" class="rail-foot-note"></span>
+        </footer>
+      </div>
+      <div class="rail-panel" data-rail-panel="schedule" hidden>
+        <div id="rail-schedule-list" class="rail-scroll"></div>
+        <footer class="rail-foot">
+          <span id="rail-schedule-count" class="rail-foot-note"></span>
+        </footer>
+      </div>
+    </div>
+  </aside>
+  <div id="rail-scrim"></div>
   <!-- Prism highlights code. The grammar files register on the Prism global in dependency order. -->
   <script src="libs/prism/prism-core.js"></script>
   <script src="libs/prism/prism-markup.js"></script>

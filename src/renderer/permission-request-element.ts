@@ -4,7 +4,8 @@
  * notification center, or a settings page all reuse the same card.
  *
  * Usage: set the `request` property, listen for the `permission-resolve` event
- * with `{ id, approve, remember, scope }` in the detail, and forward it to `PermissionGate.resolveRequest`.
+ * with `{ id, approve, remember, scope, comment }` in the detail, and forward it to `PermissionGate.resolveRequest`.
+ * The card carries an optional explanation beside Deny: its text reaches the agent with the denial.
  */
 
 import type { PermissionRequestInfo } from './permission-gate.js';
@@ -19,6 +20,8 @@ export interface PermissionResolveDetail {
   /** True for a choice the core remembers, in the workspace or in the chat. */
   readonly remember: boolean;
   readonly scope: PermissionRememberScope;
+  /** The explanation of a denial, for the agent. Empty on an approval, and when the user wrote none. */
+  readonly comment: string;
 }
 
 /** The choice of one card: the request only, or remembered for the workspace or for the chat. */
@@ -47,17 +50,18 @@ export class PermissionRequestElement extends HTMLElement {
   /** The request the card shows. Setting it re-renders the card. */
   set request(info: PermissionRequestInfo) {
     this.info = info;
+    this.dataset.requestId = String(info.id);
     this.render();
   }
 
-  private dispatchResolve(approve: boolean, scope: RememberChoice): void {
+  private dispatchResolve(approve: boolean, scope: RememberChoice, comment = ''): void {
     const info = this.info;
     if (!info) {
       return;
     }
     this.dispatchEvent(
       new CustomEvent<PermissionResolveDetail>('permission-resolve', {
-        detail: { id: info.id, approve, remember: scope !== 'once', scope: scope === 'once' ? 'workspace' : scope },
+        detail: { id: info.id, approve, remember: scope !== 'once', scope: scope === 'once' ? 'workspace' : scope, comment },
       }),
     );
   }
@@ -161,15 +165,32 @@ export class PermissionRequestElement extends HTMLElement {
     approve.addEventListener('click', () => {
       this.dispatchResolve(true, choice());
     });
+    // The explanation of the denial sits beside the Deny button, and the two travel together when
+    // the row wraps. Enter in the field denies with its text, like the button.
+    const comment = document.createElement('input');
+    comment.type = 'text';
+    comment.className = 'permission-request-comment';
+    comment.placeholder = 'Explain the denial (optional)';
+    comment.title = 'The explanation reaches the agent with the denial.';
+    comment.setAttribute('aria-label', 'Explanation of the denial');
     const deny = document.createElement('button');
     deny.type = 'button';
     deny.textContent = 'Deny';
     deny.addEventListener('click', () => {
-      this.dispatchResolve(false, choice());
+      this.dispatchResolve(false, choice(), comment.value.trim());
     });
+    comment.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        deny.click();
+      }
+    });
+    const denial = document.createElement('div');
+    denial.className = 'permission-request-deny';
+    denial.append(deny, comment);
     const actions = document.createElement('div');
     actions.className = 'permission-request-actions';
-    actions.append(remember, approve, deny);
+    actions.append(remember, approve, denial);
     const commandBlock = info.command ? this.buildCommandBlock(info.command) : null;
     this.append(line, ...(commandBlock ? [commandBlock] : []), ...(detailRepeatsCommand ? [] : [detail]), actions);
   }

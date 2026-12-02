@@ -11,19 +11,26 @@ import { createServer as createHttpsServer } from 'node:https';
 import { networkInterfaces } from 'node:os';
 import { createReadStream } from 'node:fs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { RemoteServerConfig, WorkspaceSettingsStore } from '../storage/settings-store.js';
-import { WORKSPACE_REMOTE_FOLDER } from '../shared/workspace.js';
-import type {
-  CoreChatPicks,
-  CoreConnectionMenu,
-  CoreSystemPrompt,
-  CoreSystemPromptSourceInfo,
+import { isWorkspaceConfigPath, WORKSPACE_REMOTE_FOLDER, workspacePathSegments } from '../shared/workspace.js';
+import {
+  readPermissionResolvePayload,
+  readTaskCreatePayload,
+  readTaskUpdatePayload,
+  type CoreChatPicks,
+  type CoreConnectionMenu,
+  type CoreSystemPrompt,
+  type CoreSystemPromptSourceInfo,
+  type CoreTaskCreateInput,
+  type CoreTaskUpdateInput,
+  type PermissionRememberScope,
 } from '../shared/core-api.js';
 import { BodyLimitError, readRequestBody } from '../shared/http-body.js';
 import { readSystemPromptIds } from '../shared/system-prompts.js';
 import { log } from './logger.js';
+import { listDirectoryNames, readTextFile, realPath, statPath } from './node-file-system.js';
 
 /** Generates the self-signed certificate of the remote server. */
 type CertificateGenerator = (addresses: readonly string[]) => Promise<{ cert: string; key: string }>;
@@ -31,9 +38,17 @@ type CertificateGenerator = (addresses: readonly string[]) => Promise<{ cert: st
 /** Builds the pairing QR code image of one address. */
 type QrBuilder = (text: string) => Promise<string>;
 
-/** One chat session in the shape the phone page reads. The id is the session file id. */
+/** One chat session in the shape the phone page reads. The id is the session file id, the id of
+ * every chat route. The runtime id and the revision are the ones the `chat` events of the stream
+ * name, so the page applies the changes the engine pushes. */
 export interface RemoteChatSession {
   readonly id: string;
+  readonly chatId: number;
+  readonly revision: number;
+  /** The count of the streamed pieces of the chat, the number the next piece of the stream takes. */
+  readonly deltaSeq: number;
+  /** True while an agent turn of the chat runs. */
+  readonly running: boolean;
   readonly title: string;
   readonly createdAt: string;
   readonly entries: readonly unknown[];
@@ -53,6 +68,8 @@ export interface RemoteStateProviders {
   permission(): { pending: readonly unknown[]; rules: readonly unknown[] };
   patches(): { patches: readonly unknown[]; tasks: readonly unknown[] };
   tasks(): { records: readonly unknown[] };
+  /** Every scheduled job, with the ledger of its fires. */
+  jobs(): { jobs: readonly unknown[] };
   /** Every chat of the engine in creation order: the stored sessions and the fresh chats that hold
    * no file yet. */
   chatSessions(): Promise<readonly RemoteChatSession[]>;
@@ -64,7 +81,16 @@ export interface RemoteStateProviders {
   chatPromptSources(): Promise<readonly CoreSystemPromptSourceInfo[]>;
   /** The connection menu a first send picks from. No key and no address ride along. */
   chatConnections(): Promise<CoreConnectionMenu>;
-  resolvePermission(id: number, approve: boolean, remember: boolean): Promise<void>;
+  /** Answers one pending permission ask. The scope names where a remembered choice lives: the
+   * workspace stores a rule, and the chat keeps the choice for the chat whose call asked. The
+   * comment is the explanation of a denial, for the agent. Null carries none. */
+  resolvePermission(
+    id: number,
+    approve: boolean,
+    remember: boolean,
+    scope: PermissionRememberScope,
+    comment: string | null,
+  ): Promise<void>;
   applyPatch(id: number): Promise<unknown>;
   denyPatch(id: number, comment: string | null): Promise<void>;
   dismissPatch(id: number): Promise<void>;
@@ -76,12 +102,24 @@ export interface RemoteStateProviders {
   /** Returns a task that failed, or ended by a limit, and the children it failed to the queue, on the
    * named session. */
   retryTask(id: string, mode: 'new-session' | 'session', sessionFileId: string | null): Promise<unknown>;
+  /** Creates one task record in the draft state from the create form of the phone. Answers null
+   * when a parent or blocker names no record. A refused work folder throws with its reason. */
+  createTask(input: CoreTaskCreateInput): Promise<unknown>;
+  /** Applies the edit of one record: the fields the edit form of the phone sends. An unknown id
+   * answers null. A refused work folder throws with its reason. */
+  updateTask(id: string, input: CoreTaskUpdateInput): Promise<unknown>;
+  /** Pauses or resumes one job. An unknown id changes nothing and answers null. */
+  setJobEnabled(id: string, enabled: boolean): Promise<unknown>;
+  /** Removes one job. The records its fires created stay. */
+  removeJob(id: string): Promise<void>;
   /** Lands one message in the chat of the session file. The picks reach a first send: the provider,
    * the model, and the system prompt sources. A missing pick keeps the default of the workspace. */
   sendChat(fileId: string | null, text: string, picks?: CoreChatPicks): void;
   /** Sends one queued message of the chat at once, the way the Send now button of the page does.
    * An unknown session file sends nothing. */
   sendChatNow(fileId: string, index: number): Promise<void>;
+  /** Stops the running turn of the chat of the session file. The streamed part stays. */
+  stopChat(fileId: string): void;
   /** Closes the chat of the session file, the way the close of a tab does. An unknown id closes nothing. */
   closeChat(fileId: string): void;
 }
@@ -111,6 +149,12 @@ const SESSION_MILLISECONDS = 12 * 60 * 60 * 1000;
 /** The lockout window after repeated failed logins, and the failure count that triggers it. */
 const LOCKOUT_MILLISECONDS = 5 * 60 * 1000;
 const LOCKOUT_FAILURES = 10;
+
+/** The byte cap of one file the phone page shows. A larger file answers 413. */
+const FILE_BYTE_CAP = 1_000_000;
+
+/** How much of a file text the binary check reads: a NUL byte in the head marks a binary file. */
+const BINARY_HEAD_LENGTH = 8192;
 
 /** The content types the static files of the phone page map to. */
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -482,8 +526,22 @@ export class RemoteServer {
       relative.startsWith('chat-cards/') ||
       relative.startsWith('libs/') ||
       relative.startsWith('themes/') ||
-      relative === 'json-viewer-element.js';
-    const core = relative === 'shared/system-prompts.js' || relative === 'shared/harness-docs.js';
+      // The permission card of the chats and of the approval tab comes from the element of the app.
+      relative === 'json-viewer-element.js' ||
+      relative === 'permission-request-element.js';
+    const core =
+      relative === 'shared/system-prompts.js' ||
+      relative === 'shared/harness-docs.js' ||
+      // The chat mirror reads the events of the stream with the guard of the contract, and the
+      // permission card parses the commands of its cards. The modules they read ride along.
+      relative === 'shared/core-api.js' ||
+      relative === 'shared/records.js' ||
+      relative === 'shared/jobs.js' ||
+      relative === 'shared/shell-command.js' ||
+      // The edit form of a task reads the status list and the cap minimums of the task contract.
+      relative === 'shared/tasks.js' ||
+      relative === 'shared/permissions.js' ||
+      relative === 'shared/workspace.js';
     const root = core ? join(this.appRoot, 'dist') : shared ? join(this.appRoot, 'dist', 'renderer') : base;
     const resolved = normalize(join(root, relative));
     if (!resolved.startsWith(`${root}/`) || !existsSync(resolved)) {
@@ -497,6 +555,53 @@ export class RemoteServer {
     });
     createReadStream(resolved).pipe(response);
     return true;
+  }
+
+  /** Reads the real path of one workspace-relative path for the file routes of the phone page, or
+   * null when the path refuses. The request path splits on the slash and a `..` folds, so no segment
+   * climbs out of the workspace folder. A symlink takes the spelling of its target, so no link leads
+   * out either. The config files of the workspace refuse on both spellings: the marker, the settings
+   * file that holds the provider keys, and the remote certificate folder that holds the private key. */
+  private async insidePath(segments: readonly string[]): Promise<string | null> {
+    const root = await realPath(this.workspacePath);
+    const inside = (candidate: string): boolean => candidate === root || candidate.startsWith(`${root}${sep}`);
+    const target = resolve(root, ...segments);
+    const real = await realPath(target);
+    if (!inside(target) || !inside(real) || isWorkspaceConfigPath(target, root) || isWorkspaceConfigPath(real, root)) {
+      return null;
+    }
+    return real;
+  }
+
+  /** Lists one folder of the workspace for the files tree of the phone page: the folders first, then
+   * the files, each by name. A config file or a link out of the folder stays out. Null when the folder
+   * cannot be read. The folder itself already passed `insidePath`. */
+  private async listWorkspaceFolder(
+    segments: readonly string[],
+    folder: string,
+  ): Promise<{ readonly name: string; readonly directory: boolean }[] | null> {
+    const names = await listDirectoryNames(folder);
+    if (!names) {
+      return null;
+    }
+    const entries: { name: string; directory: boolean }[] = [];
+    for (const name of names) {
+      const child = await this.insidePath([...segments, name]);
+      const info = child ? await statPath(child) : null;
+      if (child && info) {
+        entries.push({ name, directory: info.directory });
+      }
+    }
+    entries.sort((left, right) =>
+      left.directory === right.directory ? left.name.localeCompare(right.name) : left.directory ? -1 : 1,
+    );
+    return entries;
+  }
+
+  /** Answers one plain text body with one status. */
+  private answerText(response: ServerResponse, status: number, text: string): void {
+    response.writeHead(status, { 'content-type': 'text/plain' });
+    response.end(text);
   }
 
   /** Handles one request of the phone page or its API. */
@@ -533,6 +638,7 @@ export class RemoteServer {
           permission: this.state.permission(),
           patches: this.state.patches(),
           tasks: this.state.tasks(),
+          jobs: this.state.jobs(),
         }),
       );
       return;
@@ -545,6 +651,46 @@ export class RemoteServer {
     if (request.method === 'GET' && path === '/api/chat/connections') {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify(await this.state.chatConnections()));
+      return;
+    }
+    if (request.method === 'GET' && path === '/api/files/list') {
+      const segments = workspacePathSegments(url.searchParams.get('path') || '');
+      const folder = await this.insidePath(segments);
+      // A refused folder answers 403; a folder that only cannot be read lists as null.
+      if (!folder) {
+        this.answerText(response, 403, 'The folder is outside the workspace or holds workspace configuration.');
+        return;
+      }
+      this.answerJson(response, { entries: await this.listWorkspaceFolder(segments, folder) });
+      return;
+    }
+    if (request.method === 'GET' && path === '/api/files/read') {
+      const segments = workspacePathSegments(url.searchParams.get('path') || '');
+      const file = await this.insidePath(segments);
+      const info = file ? await statPath(file) : null;
+      if (!file) {
+        this.answerText(response, 403, 'The file is outside the workspace or holds workspace configuration.');
+        return;
+      }
+      if (!info || info.directory) {
+        this.answerText(response, 404, 'Not found.');
+        return;
+      }
+      if (info.size > FILE_BYTE_CAP) {
+        this.answerText(response, 413, 'The file is too large to show.');
+        return;
+      }
+      const text = await readTextFile(file);
+      // eslint-disable-next-line local/prefer-truthiness -- an empty file is present, only a failed read counts as absent
+      if (text === null) {
+        this.answerText(response, 404, 'Not found.');
+        return;
+      }
+      const relative = segments.join('/');
+      this.answerJson(
+        response,
+        text.slice(0, BINARY_HEAD_LENGTH).includes('\0') ? { path: relative, binary: true } : { path: relative, text },
+      );
       return;
     }
     if (request.method === 'GET' && path === '/api/events') {
@@ -561,6 +707,7 @@ export class RemoteServer {
         permission: this.state.permission(),
         patches: this.state.patches(),
         tasks: this.state.tasks(),
+        jobs: this.state.jobs(),
       })}\n\n`);
       const heartbeat = setInterval(() => {
         response.write(':heartbeat\n\n');
@@ -608,7 +755,14 @@ export class RemoteServer {
         return picks;
       };
       if (path === '/api/permission/resolve') {
-        await this.state.resolvePermission(numericId('resolve call'), call.approve === true, call.remember === true);
+        // The card of the page sends the shape of the core call, so the guard of the contract reads
+        // it: the scope of a remembered choice rides along.
+        const resolve = readPermissionResolvePayload(call);
+        if (!resolve) {
+          this.answerText(response, 400, 'The resolve call needs a numeric id, an approve flag, and a remember flag.');
+          return;
+        }
+        await this.state.resolvePermission(resolve.id, resolve.approve, resolve.remember, resolve.scope ?? 'workspace', resolve.comment ?? null);
         this.answerJson(response, { ok: true });
         return;
       }
@@ -657,6 +811,69 @@ export class RemoteServer {
         this.answerJson(response, { ok: true });
         return;
       }
+      if (path === '/api/job/enabled') {
+        if (typeof call.id !== 'string' || call.id.length === 0 || typeof call.enabled !== 'boolean') {
+          this.answerText(response, 400, 'The job enabled call needs a job id and a boolean.');
+          return;
+        }
+        this.answerJson(response, { job: await this.state.setJobEnabled(call.id, call.enabled) });
+        return;
+      }
+      if (path === '/api/job/remove') {
+        if (typeof call.id !== 'string' || call.id.length === 0) {
+          this.answerText(response, 400, 'The job remove call needs a job id.');
+          return;
+        }
+        await this.state.removeJob(call.id);
+        this.answerJson(response, { ok: true });
+        return;
+      }
+      if (path === '/api/task/create') {
+        // The create form of the phone sends the shape of the core call, so the guard of the
+        // contract reads it. A refusal of the client answers 400, not a server failure.
+        const input = readTaskCreatePayload(call.input);
+        if (!input || input.title.trim().length === 0) {
+          this.answerText(response, 400, 'The task create call needs a task input with a title.');
+          return;
+        }
+        let task: unknown;
+        try {
+          task = await this.state.createTask(input);
+        } catch (error) {
+          // The core refuses a work folder it cannot read. The reason reaches the field of the form.
+          this.answerText(response, 400, error instanceof Error ? error.message : String(error));
+          return;
+        }
+        if (!task) {
+          this.answerText(response, 400, 'The task references an unknown parent or blocker.');
+          return;
+        }
+        this.answerJson(response, { task });
+        return;
+      }
+      if (path === '/api/task/update') {
+        // The edit form of a task sends the shape of the core call, so the guard of the contract
+        // reads it. A refusal of the client answers 400, not a server failure.
+        const update = readTaskUpdatePayload(call);
+        if (!update) {
+          this.answerText(response, 400, 'The task update call needs a task id and an input.');
+          return;
+        }
+        let task: unknown;
+        try {
+          task = await this.state.updateTask(update.id, update.input);
+        } catch (error) {
+          // The core refuses a work folder it cannot read. The reason reaches the field of the form.
+          this.answerText(response, 400, error instanceof Error ? error.message : String(error));
+          return;
+        }
+        if (!task) {
+          this.answerText(response, 404, 'Not found.');
+          return;
+        }
+        this.answerJson(response, { task });
+        return;
+      }
       if (path === '/api/chat/create') {
         this.answerJson(response, this.state.createChat(typeof call.taskId === 'string' ? call.taskId : undefined));
         return;
@@ -685,6 +902,15 @@ export class RemoteServer {
           throw new Error('The send-now call needs a session file id and an entry index.');
         }
         await this.state.sendChatNow(call.fileId, call.index);
+        this.answerJson(response, { ok: true });
+        return;
+      }
+      if (path === '/api/chat/stop') {
+        if (typeof call.fileId !== 'string' || call.fileId.length === 0) {
+          this.answerText(response, 400, 'The stop call needs a session file id.');
+          return;
+        }
+        this.state.stopChat(call.fileId);
         this.answerJson(response, { ok: true });
         return;
       }
