@@ -1,8 +1,9 @@
 /**
  * Shared filesystem access for the renderer pages, through the `nodewavenui` bridge of the
  * preload. The read helpers answer with null on every failure, and the caller decides what the
- * failure means. The mutations pass the bridge error through. Nothing here works outside an app
- * window of the Electron main process.
+ * failure means. `realPath` answers the path as given instead, the way the worker core does. The
+ * mutations pass the bridge error through. Nothing here works outside an app window of the
+ * Electron main process.
  */
 
 import { readBridge } from '../shared/bridge.js';
@@ -135,5 +136,20 @@ export async function statPath(path: string): Promise<{ directory: boolean } | n
     return stat ? { directory: stat.directory } : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Reads the real path of one path: a symlink takes the spelling of its target. A path that fails
+ * to read answers as given.
+ *
+ * @param path The absolute path.
+ * @returns The real path, or the path as given.
+ */
+export async function realPath(path: string): Promise<string> {
+  try {
+    return await bridge().fs.realpath(path);
+  } catch {
+    return path;
   }
 }

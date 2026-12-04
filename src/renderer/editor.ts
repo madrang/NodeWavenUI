@@ -476,10 +476,11 @@ function render(): void {
 }
 
 /** Applies a title: the title bar text, its visibility, the window title, and the language the
- * title extension names. A title without an extension keeps the active language. */
+ * title extension names. A title without an extension keeps the active language. A framed page
+ * never shows the bar, because the tab of its view names the document. */
 function applyTitle(title: string): void {
   titleBar.textContent = title;
-  titleBar.hidden = title.length === 0;
+  titleBar.hidden = title.length === 0 || framed;
   document.title = title.length > 0 ? `${title} — NodeWavenUI Editor` : 'Editor — NodeWavenUI';
   if (title.includes('.')) {
     activeLanguage = languageName(title.slice(title.lastIndexOf('.') + 1));
@@ -534,7 +535,8 @@ function resetUndo(): void {
 }
 
 /** True when the editor page runs embedded in another page, so the view above serves its save
- * and task actions. The editor window stands alone and hears nothing. */
+ * and task actions and names the document in its tab. The editor window stands alone and hears
+ * nothing. */
 const framed = window.parent !== window;
 
 /** Attaches every editor event. The page calls it once, after the context attached to the host. */
@@ -721,7 +723,7 @@ export const nodewavenEditor = {
     start: ctx().selectionStart,
     end: ctx().selectionEnd,
   }),
-  /** Sets the title bar text and the window title. An empty title hides the bar. */
+  /** Sets the title bar text and the window title. An empty title hides the bar, and a framed page never shows it. */
   setTitle: (title: unknown): string => {
     if (typeof title !== 'string') {
       throw new Error('The editor title must be a string.');

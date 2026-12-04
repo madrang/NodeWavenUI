@@ -97,11 +97,6 @@ body:has(#login:not([hidden])) .rail-tabbar {
 .rail-tab svg {
   width: 17px;
   height: 17px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .rail-tab:hover {
@@ -114,13 +109,74 @@ body:has(#login:not([hidden])) .rail-tabbar {
   background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
-#connection {
+#remote-settings-button {
   flex: none;
   margin-left: auto;
 }
 
-#connection.online {
+#remote-settings-button.online {
   color: var(--ok);
+}
+
+#remote-settings-button.reconnecting {
+  color: var(--warning, #d97706);
+}
+
+#remote-settings-button.offline {
+  color: var(--error, #ef4444);
+}
+
+/* The settings panel of the remote client: a card at the top right, under its gear. */
+#remote-settings-panel {
+  position: fixed;
+  top: 52px;
+  right: 10px;
+  z-index: 30;
+  width: min(320px, calc(100vw - 20px));
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+}
+
+.remote-settings-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.remote-settings-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.remote-settings-dot.online {
+  background: var(--ok);
+}
+
+.remote-settings-dot.reconnecting {
+  background: var(--warning, #d97706);
+}
+
+.remote-settings-dot.offline {
+  background: var(--error, #ef4444);
+}
+
+.remote-settings-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.remote-settings-toggle input {
+  width: auto;
+  padding: 0;
 }
 
 /* Controls: the base control styles of the app, with touch padding. */
@@ -343,11 +399,84 @@ main#remote > section {
   flex: none;
 }
 
-/* The body of one file tab: plain text in the monospace face, pre-wrapped, with the token colors of
-   the text stack for code. A markdown file renders like a reply. The tab section scrolls, so the
-   body needs no box of its own. */
+/* The body of one file tab: a pinned action bar over a scrollable file body. Unlike the header and
+   the tab strip, the bar stays pinned at the top while the file scrolls. */
+main#remote > section.file-tab-section {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.file-view-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.file-view-icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.file-view-icon:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.file-view-icon.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.file-view-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.file-view-status {
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-tab-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
 .file-view-card {
   padding: 10px 12px;
+}
+
+.file-view-editor {
+  display: block;
+  width: 100%;
+  min-height: 60vh;
+  padding: 10px 12px;
+  border: none;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  resize: none;
+  outline: none;
 }
 
 .file-view {
@@ -363,6 +492,12 @@ main#remote > section {
 .file-view.md {
   font-family: inherit;
   font-size: 13px;
+}
+
+body.file-no-wrap .file-view:not(.md) {
+  white-space: pre;
+  word-break: normal;
+  overflow-x: auto;
 }
 
 .task-card-goal.error {
@@ -721,7 +856,7 @@ body.rail-open #rail-scrim {
   color: var(--text);
 }
 
-/* One row of the files tree: the twisty, the colored type square, the name. Folders hold their
+/* One row of the files tree: the twisty, the icon of the entry, the name. Folders hold their
    children in a container under the row, indented by depth. */
 .rail-tree-row {
   display: flex;
@@ -754,40 +889,13 @@ body.rail-open #rail-scrim {
   color: var(--muted);
 }
 
-.rail-file-icon {
-  width: 8px;
-  height: 8px;
-  border-radius: 2.5px;
-  flex: none;
-  background: var(--muted);
-}
-
-.rail-file-icon.folder {
-  background: var(--accent);
-}
-
-.rail-file-icon.ts {
-  background: #3178c6;
-}
-
-.rail-file-icon.js {
-  background: #dcb02a;
-}
-
-.rail-file-icon.json {
-  background: #8bc34a;
-}
-
-.rail-file-icon.md {
-  background: #7e8ce0;
-}
-
-.rail-file-icon.html {
-  background: #e8622c;
-}
-
-.rail-file-icon.css {
-  background: #2965f1;
+/* The name of one root row gives its room to a long name first, so the access indicator at the
+   right end stays in view. */
+.rail-tree-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rail-tree-children {

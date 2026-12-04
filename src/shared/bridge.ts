@@ -27,6 +27,9 @@ export interface BridgeFileSystem {
   rename(from: string, to: string): Promise<void>;
   /** Reads one path. Null when nothing sits there. */
   stat(path: string): Promise<BridgeFileStat | null>;
+  /** Reads the real path of one path: a symlink takes the spelling of its target. A path that
+   * fails to read answers as given. */
+  realpath(path: string): Promise<string>;
 }
 
 /** What sits at one path. */

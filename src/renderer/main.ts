@@ -10,6 +10,7 @@ import type { WorkspaceSettings } from '../shared/workspace.js';
 import { readBridge, type BridgeMcpSinkEvent } from '../shared/bridge.js';
 import type { StorageBackend } from '../storage/storage.js';
 import { requireElement } from './dom.js';
+import { mountIcons } from './icons.js';
 import { MainApp } from './main-app.js';
 import { createMcpClientAdapter } from './mcp-client-adapter.js';
 import type { McpHostHandle } from '../shared/window-tools.js';
@@ -256,6 +257,7 @@ async function boot(): Promise<void> {
   initLanguage(localStorage.getItem(LANGUAGE_MIRROR_KEY));
   await Promise.all([mountSettingsView(), mountChatView()]);
   localizeHTML(document.documentElement);
+  mountIcons(document.documentElement);
   const bridge = readBridge();
   if (!bridge) {
     log.main.error('the workspace window runs outside the app, so no handoff can arrive.');

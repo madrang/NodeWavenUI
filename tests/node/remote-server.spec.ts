@@ -1,13 +1,15 @@
 /**
  * Specs for the remote control server: the file routes of the phone page keep the workspace config
  * files and the links out of the workspace folder closed, fold a `..` into the folder, hide both
- * from the tree, cap the file size, and answer 404 for a missing file or a folder. The state
- * snapshot carries the jobs, the job routes reach the state providers, and the task update route
- * reads the edit through the guard of the contract.
+ * from the tree, cap the file size, and answer 404 for a missing file or a folder. A read carries
+ * the digest of the bytes of the file, and a write that carries another digest answers 409. The
+ * state snapshot carries the jobs, the job routes reach the state providers, and the task update
+ * route reads the edit through the guard of the contract.
  */
 
 import { expect } from 'chai';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -141,6 +143,7 @@ async function freePort(): Promise<number> {
 
 describe('the remote control server', () => {
   let root: string;
+  let settingsStore: WorkspaceSettingsStore;
   let server: RemoteServer;
   let origin: string;
   let token: string;
@@ -154,6 +157,21 @@ describe('the remote control server', () => {
       ...init,
       headers: { authorization: `Bearer ${token}`, connection: 'close', ...(init?.body ? { 'content-type': 'application/json' } : {}) },
     });
+  }
+
+  /** Reads the SHA-256 digest of file bytes as lowercase hex. */
+  function digestOf(bytes: Uint8Array): string {
+    return createHash('sha256').update(bytes).digest('hex');
+  }
+
+  /** Reads one file and answers the digest of its bytes, the way the file tab of the phone page
+   * reads before a save. */
+  async function readDigest(query: string): Promise<string> {
+    const answer = (await (await send(`/api/files/read?${query}`)).json()) as { digest?: string };
+    if (!answer.digest) {
+      throw new Error(`The read of "${query}" carries no digest.`);
+    }
+    return answer.digest;
   }
 
   beforeEach(async () => {
@@ -175,8 +193,9 @@ describe('the remote control server', () => {
     symlinkSync(join(outside, 'secret.txt'), join(root, 'link.txt'));
     symlinkSync(outside, join(root, 'link-folder'));
     state = recordingProviders();
+    settingsStore = new WorkspaceSettingsStore(new MemoryBackend());
     server = new RemoteServer(
-      new WorkspaceSettingsStore(new MemoryBackend()),
+      settingsStore,
       root,
       root,
       state,
@@ -256,19 +275,37 @@ describe('the remote control server', () => {
     expect((await send('/api/files/read?path=src')).status).to.equal(404);
   });
 
-  it('reads one text file by its relative path, and an empty file as empty text.', async () => {
+  it('reads one text file by its relative path with the digest of its bytes, and an empty file as empty text.', async () => {
     const response = await send('/api/files/read?path=src%2Fmain.ts');
     expect(response.status).to.equal(200);
-    expect(await response.json()).to.deep.equal({ path: 'src/main.ts', text: 'export const answer = 42;\n' });
+    expect(await response.json()).to.deep.equal({
+      path: 'src/main.ts',
+      text: 'export const answer = 42;\n',
+      digest: digestOf(Buffer.from('export const answer = 42;\n')),
+    });
     const empty = await send('/api/files/read?path=empty.txt');
     expect(empty.status).to.equal(200);
-    expect(await empty.json()).to.deep.equal({ path: 'empty.txt', text: '' });
+    expect(await empty.json()).to.deep.equal({ path: 'empty.txt', text: '', digest: digestOf(new Uint8Array()) });
   });
 
   it('answers a binary file without its bytes.', async () => {
     const response = await send('/api/files/read?path=image.bin');
     expect(response.status).to.equal(200);
     expect(await response.json()).to.deep.equal({ path: 'image.bin', binary: true });
+  });
+
+  it('answers a file outside UTF-8 as binary without its bytes, and keeps a byte order mark in the text.', async () => {
+    // The last word of the file is Latin-1: 0xe9 stands for one accented letter, which is no UTF-8.
+    const latin = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    writeFileSync(join(root, 'latin.txt'), latin);
+    const response = await send('/api/files/read?path=latin.txt');
+    expect(response.status).to.equal(200);
+    // A text answer would carry replacement characters, and a save of that text would cover the file with them.
+    expect(await response.json()).to.deep.equal({ path: 'latin.txt', binary: true });
+    const bom = Buffer.from([0xef, 0xbb, 0xbf, 0x74, 0x65, 0x78, 0x74]);
+    writeFileSync(join(root, 'bom.txt'), bom);
+    const withBom = await send('/api/files/read?path=bom.txt');
+    expect(await withBom.json()).to.deep.equal({ path: 'bom.txt', text: '\uFEFFtext', digest: digestOf(bom) });
   });
 
   it('refuses a file over the byte cap.', async () => {
@@ -280,6 +317,187 @@ describe('the remote control server', () => {
   it('needs a credential on the file routes.', async () => {
     const response = await fetch(`${origin}/api/files/list`);
     expect(response.status).to.equal(401);
+  });
+
+  it('lists Workspace first followed by configured known paths, and serves files under them.', async () => {
+    const outside = outsideRoots[0]!;
+    await settingsStore.savePathRules([
+      { path: '.', name: 'Root', mode: 'allow' },
+      { path: outside, name: 'External', mode: 'allow' },
+      { path: 'src', name: '', mode: 'ask-write' },
+    ]);
+    const rootsResponse = await send('/api/files/roots');
+    expect(rootsResponse.status).to.equal(200);
+    // Every root carries the access mode of the agent on it: the rule of the root, or the ask of a path without a rule.
+    // The id of a known path is `known:` with the path of its rule.
+    expect(await rootsResponse.json()).to.deep.equal({
+      roots: [
+        { id: 'workspace', name: 'Workspace', directory: true, mode: 'allow' },
+        { id: `known:${outside}`, name: 'External', directory: true, mode: 'allow' },
+        { id: 'known:src', name: 'src', directory: true, mode: 'ask-write' },
+      ],
+    });
+    const external = `root=${encodeURIComponent(`known:${outside}`)}`;
+    const listExternal = await send(`/api/files/list?${external}`);
+    expect(listExternal.status).to.equal(200);
+    expect(await listExternal.json()).to.deep.equal({
+      entries: [{ name: 'secret.txt', directory: false }],
+    });
+    const readExternal = await send(`/api/files/read?${external}&path=secret.txt`);
+    expect(readExternal.status).to.equal(200);
+    expect(await readExternal.json()).to.deep.equal({
+      path: 'secret.txt',
+      text: 'the secret of the sibling folder\n',
+      digest: digestOf(Buffer.from('the secret of the sibling folder\n')),
+    });
+    const unknownRoot = await send('/api/files/list?root=known%3A99');
+    expect(unknownRoot.status).to.equal(403);
+  });
+
+  it('keeps the id of a known path through a reorder of the rules, and refuses the id of a rule that left the list.', async () => {
+    const outside = outsideRoots[0]!;
+    const external = `root=${encodeURIComponent(`known:${outside}`)}`;
+    await settingsStore.savePathRules([
+      { path: outside, name: 'External', mode: 'allow' },
+      { path: 'src', name: '', mode: 'allow' },
+    ]);
+    await settingsStore.savePathRules([
+      { path: 'src', name: '', mode: 'allow' },
+      { path: outside, name: 'Renamed', mode: 'deny' },
+    ]);
+    // A reorder and a new name change nothing for the id: the folder of the rule answers under it.
+    const reordered = await send(`/api/files/list?${external}`);
+    expect(reordered.status).to.equal(200);
+    expect((await (await send('/api/files/roots')).json()).roots).to.deep.include({
+      id: `known:${outside}`,
+      name: 'Renamed',
+      directory: true,
+      mode: 'deny',
+    });
+    await settingsStore.savePathRules([{ path: 'src', name: '', mode: 'allow' }]);
+    // A tab that names a removed rule reaches no other folder: its id resolves to nothing.
+    expect((await send(`/api/files/list?${external}`)).status).to.equal(403);
+    expect((await send(`/api/files/read?${external}&path=secret.txt`)).status).to.equal(403);
+    const writeRemoved = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ root: `known:${outside}`, path: 'secret.txt', text: 'nope', digest: 'any' }),
+    });
+    expect(writeRemoved.status).to.equal(403);
+  });
+
+  it('skips a rule that spells the workspace root through a link, the way the roots compare by their real paths.', async () => {
+    const outside = outsideRoots[0]!;
+    const link = join(outside, 'workspace-link');
+    symlinkSync(root, link);
+    await settingsStore.savePathRules([
+      { path: link, name: 'Linked', mode: 'allow' },
+      { path: outside, name: 'External', mode: 'allow' },
+    ]);
+    const roots = (await (await send('/api/files/roots')).json()).roots as { id: string }[];
+    expect(roots.map((entry) => entry.id)).to.deep.equal(['workspace', `known:${outside}`]);
+  });
+
+  it('names the access mode of a root without a rule as ask.', async () => {
+    await settingsStore.savePathRules([{ path: 'src', name: '', mode: 'deny' }]);
+    const roots = (await (await send('/api/files/roots')).json()).roots as { mode: string }[];
+    // The workspace root holds no root rule, so it asks. The folder rule denies its own root.
+    expect(roots.map((entry) => entry.mode)).to.deep.equal(['ask', 'deny']);
+  });
+
+  it('serves the icon module and its sheet of the renderer build to the page, and no other file of that build.', async () => {
+    // The app root of the spec holds no build, so the assets of the test are three stubs.
+    const renderer = join(root, 'dist', 'renderer');
+    mkdirSync(join(renderer, 'remote'), { recursive: true });
+    for (const file of ['icons.js', 'icons.css', 'main.html']) {
+      writeFileSync(join(renderer, file), 'stub');
+    }
+    for (const [file, type] of [['icons.js', 'text/javascript'], ['icons.css', 'text/css']]) {
+      const response = await fetch(`${origin}/${file}`);
+      expect(response.status, file).to.equal(200);
+      expect(response.headers.get('content-type'), file).to.include(type);
+    }
+    // The workspace page never serves to the phone.
+    expect((await fetch(`${origin}/main.html`)).status).to.equal(404);
+  });
+
+  it('writes a file that kept its digest under the workspace or a known path, and refuses a stale digest, config paths, links, missing files, and a large text.', async () => {
+    const outside = outsideRoots[0]!;
+    await settingsStore.savePathRules([{ path: outside, name: 'External', mode: 'allow' }]);
+    const external = `root=${encodeURIComponent(`known:${outside}`)}`;
+    const updated = Buffer.from('# Updated\n');
+    // The write carries the digest of the bytes on disk, the way the file tab of the phone page does.
+    const writeWorkspace = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ path: 'readme.md', text: '# Updated\n', digest: await readDigest('path=readme.md') }),
+    });
+    expect(writeWorkspace.status).to.equal(200);
+    // The answer names the bytes the save wrote, so a second save passes its own check.
+    expect(await writeWorkspace.json()).to.deep.equal({ ok: true, digest: digestOf(updated) });
+    expect(await (await send('/api/files/read?path=readme.md')).json()).to.deep.equal({
+      path: 'readme.md',
+      text: '# Updated\n',
+      digest: digestOf(updated),
+    });
+    const secret = Buffer.from('updated secret\n');
+    const writeKnown = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({
+        root: `known:${outside}`,
+        path: 'secret.txt',
+        text: 'updated secret\n',
+        digest: await readDigest(`${external}&path=secret.txt`),
+      }),
+    });
+    expect(writeKnown.status).to.equal(200);
+    expect(await (await send(`/api/files/read?${external}&path=secret.txt`)).json()).to.deep.equal({
+      path: 'secret.txt',
+      text: 'updated secret\n',
+      digest: digestOf(secret),
+    });
+    // A file that changed since the client read it refuses the write, and keeps its newer text.
+    const stale = await readDigest('path=src%2Fmain.ts');
+    writeFileSync(join(root, 'src', 'main.ts'), 'export const answer = 43;\n');
+    const refuseStale = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ path: 'src/main.ts', text: 'export const answer = 0;\n', digest: stale }),
+    });
+    expect(refuseStale.status).to.equal(409);
+    expect(readFileSync(join(root, 'src', 'main.ts'), 'utf-8')).to.equal('export const answer = 43;\n');
+    const refuseNoDigest = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ path: 'readme.md', text: '# No digest\n' }),
+    });
+    expect(refuseNoDigest.status).to.equal(400);
+    expect(readFileSync(join(root, 'readme.md'), 'utf-8')).to.equal('# Updated\n');
+    // The digest check comes before these refusals, so each call carries a digest of any text.
+    const refuseConfig = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ path: WORKSPACE_SETTINGS_FILE, text: '{}', digest: 'none' }),
+    });
+    expect(refuseConfig.status).to.equal(403);
+    const refuseLink = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ path: 'link.txt', text: 'nope', digest: 'none' }),
+    });
+    expect(refuseLink.status).to.equal(403);
+    const refuseMissing = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ path: 'new-file.txt', text: 'nope', digest: 'none' }),
+    });
+    expect(refuseMissing.status).to.equal(404);
+    const refuseBadBody = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ path: 'readme.md' }),
+    });
+    expect(refuseBadBody.status).to.equal(400);
+    // The body of a write holds the whole text, so a text over the cap reaches the route, and the
+    // route names the cause.
+    const refuseLarge = await send('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ path: 'readme.md', text: 'a'.repeat(1_000_001), digest: 'none' }),
+    });
+    expect(refuseLarge.status).to.equal(413);
+    expect(await refuseLarge.text()).to.equal('The file is too large to save.');
   });
 
   it('carries the jobs in the state snapshot.', async () => {

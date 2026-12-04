@@ -11,7 +11,8 @@ import type { McpEndpoint, McpEndpoints } from '../shared/mcp-endpoints.js';
 import { endpointLabelCollisions, sanitizeEndpointLabel } from '../shared/mcp-endpoints.js';
 import { PATH_RULE_MODES, type PathRule, type PathRuleMode } from '../shared/permissions.js';
 import type { ModelEntry, ProviderAccount, ProviderRegistry } from '../shared/workspace.js';
-import { effectiveDefaultAccount, effectiveDefaultModel, emptyProviderRegistry } from '../shared/workspace.js';
+import { effectiveDefaultAccount, effectiveDefaultModel, emptyProviderRegistry, isAbsolutePath } from '../shared/workspace.js';
+import { joinPath, statPath } from './file-system.js';
 import { PROVIDER_PRESETS } from '../shared/provider-presets/index.js';
 import { readBridge, type NodeWavenBridge } from '../shared/bridge.js';
 import type { CoreAgentToolInfo } from '../shared/core-api.js';
@@ -60,6 +61,7 @@ export { modelDisplayName } from '../shared/workspace.js';
 export interface SettingsViewDeps {
   onRegistryChange(): void;
   listAgentTools(): readonly CoreAgentToolInfo[];
+  readonly workspacePath?: string;
 }
 
 /** Drives the settings pane of the workspace window. */
@@ -154,9 +156,19 @@ export class SettingsView {
     return this.providerRegistry;
   }
 
+  private readonly pathRuleListeners = new Set<() => void>();
+
   /** The known paths the file tools check every access against. */
   get pathRules(): readonly PathRule[] {
     return this.pathRuleList;
+  }
+
+  /** Subscribes one listener to known path saves. Returns the unsubscribe call. */
+  onPathRulesChange(listener: () => void): () => void {
+    this.pathRuleListeners.add(listener);
+    return () => {
+      this.pathRuleListeners.delete(listener);
+    };
   }
 
   /** How many provider rounds one message may spend on tool calls. Null means no limit. */
@@ -521,6 +533,21 @@ export class SettingsView {
     const label = document.createElement('span');
     label.className = 'known-path-label';
     label.textContent = rule.path;
+    const warning = document.createElement('span');
+    warning.className = 'known-path-missing';
+    warning.textContent = '⚠ Not found';
+    warning.hidden = true;
+    const target = isAbsolutePath(rule.path) ?
+      rule.path :
+      this.deps.workspacePath ?
+        joinPath(this.deps.workspacePath, rule.path) :
+        rule.path;
+    void statPath(target).then((stat) => {
+      if (!stat) {
+        warning.title = `Path not found: ${target}`;
+        warning.hidden = false;
+      }
+    });
     const modeSelect = document.createElement('select');
     modeSelect.title = 'The access rule of the path';
     for (const mode of PATH_RULE_MODES) {
@@ -545,7 +572,7 @@ export class SettingsView {
       void this.savePathRules();
       render();
     });
-    row.append(name, label, modeSelect, remove);
+    row.append(name, label, warning, modeSelect, remove);
     return row;
   }
 
@@ -553,6 +580,9 @@ export class SettingsView {
   private async savePathRules(): Promise<void> {
     try {
       await this.store.savePathRules(this.pathRuleList);
+      for (const listener of this.pathRuleListeners) {
+        listener();
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       log.settings.warning(`could not save the path rules: ${message}`);

@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="themes/dark-gray.css">
   <link rel="stylesheet" href="text/styles.css">
   <link rel="stylesheet" href="chat-cards/styles.css">
+  <!-- The icon set of the app draws the section icons: each names its glyph with data-icon. -->
+  <link rel="stylesheet" href="icons.css">
   <link rel="stylesheet" href="remote.css">
 </head>
 <body>
@@ -15,12 +17,12 @@
     <h1 id="workspace-name">NodeWavenUI</h1>
     <!-- The section icons of the left rail of the workspace window. A tap slides the rail in from the left over the page. -->
     <div class="rail-tabbar">
-      <button class="rail-tab" data-rail-tab="events" type="button" title="Events" aria-label="Events"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <button class="rail-tab" data-rail-tab="files" type="button" title="Files" aria-label="Files"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></button>
-      <button class="rail-tab" data-rail-tab="tasks" type="button" title="Tasks" aria-label="Tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l2 2 4-4M4 17l2 2 4-4M14 7h6M14 17h6"/></svg></button>
-      <button class="rail-tab" data-rail-tab="schedule" type="button" title="Schedule" aria-label="Schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></button>
+      <button class="rail-tab" data-rail-tab="events" type="button" title="Events" aria-label="Events" data-icon="events"></button>
+      <button class="rail-tab" data-rail-tab="files" type="button" title="Files" aria-label="Files" data-icon="files"></button>
+      <button class="rail-tab" data-rail-tab="tasks" type="button" title="Tasks" aria-label="Tasks" data-icon="tasks"></button>
+      <button class="rail-tab" data-rail-tab="schedule" type="button" title="Schedule" aria-label="Schedule" data-icon="schedule"></button>
     </div>
-    <span id="connection" class="status">offline</span>
+    <button id="remote-settings-button" class="rail-tab offline" type="button" title="Settings — offline" aria-label="Settings" data-icon="settings"></button>
   </header>
   <main id="login" hidden>
     <h2>Pair with the workspace</h2>
@@ -75,6 +77,8 @@
     </div>
   </aside>
   <div id="rail-scrim"></div>
+  <!-- The settings of the remote client: the connection state and the client options. The gear of the top bar toggles it. -->
+  <aside id="remote-settings-panel" hidden></aside>
   <!-- Prism highlights code. The grammar files register on the Prism global in dependency order. -->
   <script src="libs/prism/prism-core.js"></script>
   <script src="libs/prism/prism-markup.js"></script>

@@ -4,6 +4,7 @@
  * and the caller decides what the failure means. The mutations throw, so a failed write surfaces.
  */
 
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -59,6 +60,33 @@ export async function readDataFile(path: string): Promise<Uint8Array | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * Decodes the bytes of one file as UTF-8 text. Each byte sequence must be valid UTF-8, so a file
+ * in another encoding never reads as text with replacement characters. A byte order mark stays
+ * in the text, the way `readFile` keeps it.
+ *
+ * @param data The bytes of the file.
+ * @returns The text, or null when the bytes are outside UTF-8.
+ */
+export function decodeTextFile(data: Uint8Array): string | null {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the SHA-256 digest of the bytes of a file, as lowercase hex. A client that reads a file
+ * carries the digest back with its write, so the write refuses a file that changed since the read.
+ *
+ * @param data The bytes of the file.
+ * @returns The digest.
+ */
+export function fileDigest(data: Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex');
 }
 
 /**

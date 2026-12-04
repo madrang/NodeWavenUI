@@ -1,0 +1,101 @@
+/* The style of the icon set (src/renderer/icons.ts). The workspace window and the phone page
+   link this sheet. Every icon is inline SVG on a 24 by 24 grid, so the rules below reach its
+   parts: the outline strokes in the color of the container, one detail takes the accent of the
+   theme, and a file format fills its badge. */
+
+.icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* One filled detail in the accent of the theme. */
+.icon .accent {
+  fill: var(--accent);
+  stroke: none;
+}
+
+/* One stroked detail in the accent of the theme. */
+.icon .accent-line {
+  stroke: var(--accent);
+}
+
+/* The badge of a file format: the format color fills it, and the ink strokes its mark. */
+.icon .badge {
+  fill: var(--icon-color, var(--muted));
+  stroke: none;
+}
+
+.icon .glyph {
+  stroke: var(--icon-ink, #ffffff);
+  stroke-width: 1.5;
+}
+
+.icon-ts {
+  --icon-color: #3178c6;
+  --icon-ink: #ffffff;
+}
+
+.icon-js {
+  --icon-color: #dcb02a;
+  --icon-ink: #15181d;
+}
+
+.icon-json {
+  --icon-color: #8bc34a;
+  --icon-ink: #15181d;
+}
+
+.icon-md {
+  --icon-color: #7e8ce0;
+  --icon-ink: #15181d;
+}
+
+.icon-html {
+  --icon-color: #e8622c;
+  --icon-ink: #ffffff;
+}
+
+.icon-css {
+  --icon-color: #2965f1;
+  --icon-ink: #ffffff;
+}
+
+/* A folder of the files tree takes the accent, the way a known format takes its color. */
+.icon-folder {
+  color: var(--accent);
+}
+
+/* The access indicator at the right end of one root row of the files tree. The color and the
+   glyph name the level: the chart green for a free path, the chart amber for a path that asks,
+   and the error red for a refused path. */
+.rail-access {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.rail-access .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.rail-access[data-access='allow'] {
+  color: var(--chart-2);
+}
+
+.rail-access[data-access='ask-write'],
+.rail-access[data-access='ask'] {
+  color: var(--chart-3);
+}
+
+.rail-access[data-access='deny'] {
+  color: var(--error);
+}

@@ -78,6 +78,14 @@ export function registerServices(): void {
       return null;
     }
   });
+  ipcMain.handle(`${CHANNEL}:fs:realpath`, async (_event, path: unknown) => {
+    const target = requireString(path, 'path');
+    try {
+      return await fs.promises.realpath(target);
+    } catch {
+      return target;
+    }
+  });
 
   ipcMain.handle(`${CHANNEL}:app:version`, () => app.getVersion());
   ipcMain.handle(`${CHANNEL}:app:arguments`, () => appArguments());

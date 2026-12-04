@@ -11,10 +11,10 @@ import { createServer as createHttpsServer } from 'node:https';
 import { networkInterfaces } from 'node:os';
 import { createReadStream } from 'node:fs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+import { basename, extname, join, normalize, resolve, sep } from 'node:path';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { RemoteServerConfig, WorkspaceSettingsStore } from '../storage/settings-store.js';
-import { isWorkspaceConfigPath, WORKSPACE_REMOTE_FOLDER, workspacePathSegments } from '../shared/workspace.js';
+import { isAbsolutePath, isWorkspaceConfigPath, WORKSPACE_REMOTE_FOLDER, workspacePathSegments } from '../shared/workspace.js';
 import {
   readPermissionResolvePayload,
   readTaskCreatePayload,
@@ -28,9 +28,18 @@ import {
   type PermissionRememberScope,
 } from '../shared/core-api.js';
 import { BodyLimitError, readRequestBody } from '../shared/http-body.js';
+import { pathAccessMode, type PathRule, type PathRuleMode } from '../shared/permissions.js';
 import { readSystemPromptIds } from '../shared/system-prompts.js';
 import { log } from './logger.js';
-import { listDirectoryNames, readTextFile, realPath, statPath } from './node-file-system.js';
+import {
+  decodeTextFile,
+  fileDigest,
+  listDirectoryNames,
+  readDataFile,
+  realPath,
+  statPath,
+  writeTextFile,
+} from './node-file-system.js';
 
 /** Generates the self-signed certificate of the remote server. */
 type CertificateGenerator = (addresses: readonly string[]) => Promise<{ cert: string; key: string }>;
@@ -150,8 +159,15 @@ const SESSION_MILLISECONDS = 12 * 60 * 60 * 1000;
 const LOCKOUT_MILLISECONDS = 5 * 60 * 1000;
 const LOCKOUT_FAILURES = 10;
 
+/** The byte cap of the body of one request. A larger body answers 413. */
+const REQUEST_BYTE_CAP = 1_000_000;
+
 /** The byte cap of one file the phone page shows. A larger file answers 413. */
 const FILE_BYTE_CAP = 1_000_000;
+
+/** The byte cap of the body of one file write: the text cap with room for the JSON escapes of the
+ * text (a control character escapes to six bytes) and for the envelope of the call. */
+const WRITE_BODY_CAP = FILE_BYTE_CAP * 6 + 1024;
 
 /** How much of a file text the binary check reads: a NUL byte in the head marks a binary file. */
 const BINARY_HEAD_LENGTH = 8192;
@@ -173,6 +189,16 @@ interface PasswordRecord {
   readonly n: number;
   readonly r: number;
   readonly p: number;
+}
+
+/** One top-level file root of the phone page files tree: the workspace or a known path. The
+ * access mode is the level of the agent on the root, for the indicator of its row. The id is
+ * `workspace`, or `known:` with the path of the rule. */
+interface FileRoot {
+  readonly id: string;
+  readonly name: string;
+  readonly directory: boolean;
+  readonly mode: PathRuleMode;
 }
 
 /** Reads the LAN addresses the certificate lists, every non-internal IPv4 address of the host. */
@@ -507,15 +533,16 @@ export class RemoteServer {
     }
   }
 
-  /** Reads the body of one request as parsed JSON, with a size cap. An empty body reads as null. */
-  private async readBody(request: IncomingMessage): Promise<unknown> {
-    const text = await readRequestBody(request, 1_000_000);
+  /** Reads the body of one request as parsed JSON, under a size cap. An empty body reads as null. */
+  private async readBody(request: IncomingMessage, limitBytes = REQUEST_BYTE_CAP): Promise<unknown> {
+    const text = await readRequestBody(request, limitBytes);
     return text.length === 0 ? null : JSON.parse(text);
   }
 
   /** Serves one static file of the phone page. The `text`, `chat-cards`, `libs`, and `themes`
    * folders of the renderer build join the page folder, with the json-viewer element module, so
    * the phone carries the text stack, the chat cards, Prism, and the default theme like the app.
+   * The icon set joins the same way: the rail, the file tab, and the page name their glyphs.
    * The system prompt module of the shared build joins the same way, with the harness document
    * module it reads: the setup card shapes its prompt selectors with the helpers of the app. */
   private serveStatic(urlPath: string, response: ServerResponse): boolean {
@@ -528,7 +555,10 @@ export class RemoteServer {
       relative.startsWith('themes/') ||
       // The permission card of the chats and of the approval tab comes from the element of the app.
       relative === 'json-viewer-element.js' ||
-      relative === 'permission-request-element.js';
+      relative === 'permission-request-element.js' ||
+      // The icon set of the app draws the section icons, the file badges, and the toolbar glyphs.
+      relative === 'icons.js' ||
+      relative === 'icons.css';
     const core =
       relative === 'shared/system-prompts.js' ||
       relative === 'shared/harness-docs.js' ||
@@ -557,28 +587,90 @@ export class RemoteServer {
     return true;
   }
 
-  /** Reads the real path of one workspace-relative path for the file routes of the phone page, or
+  /** Lists the top-level file roots for the phone page: Workspace first, followed by the configured
+   * known paths from settings. Duplicate targets and rules that point to the workspace root skip.
+   * The modes read the real paths, and a relative rule hangs under the real workspace root, the
+   * way the agent tools match them. The id of a known path is `known:` with the path of its rule,
+   * so it keeps its meaning while the rule lives, whatever the order of the list. */
+  private async listFileRoots(): Promise<FileRoot[]> {
+    const rules = await this.store.loadPathRules();
+    const workspace = await realPath(this.workspacePath);
+    const roots: FileRoot[] = [
+      { id: 'workspace', name: 'Workspace', directory: true, mode: pathAccessMode(rules, workspace, workspace) },
+    ];
+    const workspaceKey = workspacePathSegments(workspace).join('/');
+    const seen = new Set<string>([workspaceKey]);
+    for (const rule of rules) {
+      const target = this.targetOfRule(rule);
+      const real = await realPath(target);
+      const key = workspacePathSegments(real).join('/');
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const name = rule.name.trim() || rule.path.split(/[\\/]/).filter(Boolean).at(-1) || rule.path;
+      const info = await statPath(real);
+      roots.push({
+        id: `known:${rule.path}`,
+        name,
+        directory: info ? info.directory : true,
+        mode: pathAccessMode(rules, real, workspace),
+      });
+    }
+    return roots;
+  }
+
+  /** Reads the absolute path one rule names: an absolute rule path as it stands, a relative one
+   * under the workspace root. */
+  private targetOfRule(rule: PathRule): string {
+    return isAbsolutePath(rule.path) ? rule.path : resolve(this.workspacePath, rule.path);
+  }
+
+  /** Resolves one file root id to its absolute path, or null. `workspace` names the workspace
+   * root. `known:` with the path of a rule names that rule, so the id of a rule that left the
+   * list resolves to nothing. */
+  private async resolveFileRoot(rootId: string): Promise<string | null> {
+    if (!rootId || rootId === 'workspace') {
+      return this.workspacePath;
+    }
+    if (!rootId.startsWith('known:')) {
+      return null;
+    }
+    const path = rootId.slice('known:'.length);
+    const rules = await this.store.loadPathRules();
+    const rule = rules.find((candidate) => candidate.path === path);
+    return rule ? this.targetOfRule(rule) : null;
+  }
+
+  /** Reads the real path of one root-relative path for the file routes of the phone page, or
    * null when the path refuses. The request path splits on the slash and a `..` folds, so no segment
-   * climbs out of the workspace folder. A symlink takes the spelling of its target, so no link leads
+   * climbs out of the root folder. A symlink takes the spelling of its target, so no link leads
    * out either. The config files of the workspace refuse on both spellings: the marker, the settings
    * file that holds the provider keys, and the remote certificate folder that holds the private key. */
-  private async insidePath(segments: readonly string[]): Promise<string | null> {
-    const root = await realPath(this.workspacePath);
+  private async insidePath(segments: readonly string[], rootPath = this.workspacePath): Promise<string | null> {
+    const root = await realPath(rootPath);
+    const workspaceRoot = rootPath === this.workspacePath ? root : await realPath(this.workspacePath);
     const inside = (candidate: string): boolean => candidate === root || candidate.startsWith(`${root}${sep}`);
     const target = resolve(root, ...segments);
     const real = await realPath(target);
-    if (!inside(target) || !inside(real) || isWorkspaceConfigPath(target, root) || isWorkspaceConfigPath(real, root)) {
+    if (
+      !inside(target) ||
+      !inside(real) ||
+      isWorkspaceConfigPath(target, workspaceRoot) ||
+      isWorkspaceConfigPath(real, workspaceRoot)
+    ) {
       return null;
     }
     return real;
   }
 
-  /** Lists one folder of the workspace for the files tree of the phone page: the folders first, then
+  /** Lists one folder for the files tree of the phone page: the folders first, then
    * the files, each by name. A config file or a link out of the folder stays out. Null when the folder
    * cannot be read. The folder itself already passed `insidePath`. */
   private async listWorkspaceFolder(
     segments: readonly string[],
     folder: string,
+    rootPath = this.workspacePath,
   ): Promise<{ readonly name: string; readonly directory: boolean }[] | null> {
     const names = await listDirectoryNames(folder);
     if (!names) {
@@ -586,7 +678,7 @@ export class RemoteServer {
     }
     const entries: { name: string; directory: boolean }[] = [];
     for (const name of names) {
-      const child = await this.insidePath([...segments, name]);
+      const child = await this.insidePath([...segments, name], rootPath);
       const info = child ? await statPath(child) : null;
       if (child && info) {
         entries.push({ name, directory: info.directory });
@@ -653,23 +745,29 @@ export class RemoteServer {
       response.end(JSON.stringify(await this.state.chatConnections()));
       return;
     }
+    if (request.method === 'GET' && path === '/api/files/roots') {
+      this.answerJson(response, { roots: await this.listFileRoots() });
+      return;
+    }
     if (request.method === 'GET' && path === '/api/files/list') {
+      const rootPath = await this.resolveFileRoot(url.searchParams.get('root') || 'workspace');
       const segments = workspacePathSegments(url.searchParams.get('path') || '');
-      const folder = await this.insidePath(segments);
+      const folder = rootPath ? await this.insidePath(segments, rootPath) : null;
       // A refused folder answers 403; a folder that only cannot be read lists as null.
-      if (!folder) {
-        this.answerText(response, 403, 'The folder is outside the workspace or holds workspace configuration.');
+      if (!rootPath || !folder) {
+        this.answerText(response, 403, 'The folder is outside the allowed root or holds workspace configuration.');
         return;
       }
-      this.answerJson(response, { entries: await this.listWorkspaceFolder(segments, folder) });
+      this.answerJson(response, { entries: await this.listWorkspaceFolder(segments, folder, rootPath) });
       return;
     }
     if (request.method === 'GET' && path === '/api/files/read') {
+      const rootPath = await this.resolveFileRoot(url.searchParams.get('root') || 'workspace');
       const segments = workspacePathSegments(url.searchParams.get('path') || '');
-      const file = await this.insidePath(segments);
+      const file = rootPath ? await this.insidePath(segments, rootPath) : null;
       const info = file ? await statPath(file) : null;
-      if (!file) {
-        this.answerText(response, 403, 'The file is outside the workspace or holds workspace configuration.');
+      if (!rootPath || !file) {
+        this.answerText(response, 403, 'The file is outside the allowed root or holds workspace configuration.');
         return;
       }
       if (!info || info.directory) {
@@ -680,17 +778,22 @@ export class RemoteServer {
         this.answerText(response, 413, 'The file is too large to show.');
         return;
       }
-      const text = await readTextFile(file);
-      // eslint-disable-next-line local/prefer-truthiness -- an empty file is present, only a failed read counts as absent
-      if (text === null) {
+      const data = await readDataFile(file);
+      if (!data) {
         this.answerText(response, 404, 'Not found.');
         return;
       }
-      const relative = segments.join('/');
-      this.answerJson(
-        response,
-        text.slice(0, BINARY_HEAD_LENGTH).includes('\0') ? { path: relative, binary: true } : { path: relative, text },
-      );
+      const text = decodeTextFile(data);
+      const relative = segments.length > 0 ? segments.join('/') : basename(file);
+      // A NUL byte in the head marks a binary file. A byte sequence outside UTF-8 marks one too,
+      // so a file in another encoding never reads as text with replacement characters.
+      // eslint-disable-next-line local/prefer-truthiness -- an empty file reads as empty text, only bytes outside UTF-8 count as binary
+      if (text === null || text.slice(0, BINARY_HEAD_LENGTH).includes('\0')) {
+        this.answerJson(response, { path: relative, binary: true });
+        return;
+      }
+      // The digest of the bytes names the version the client read. The write of the client carries it back.
+      this.answerJson(response, { path: relative, text, digest: fileDigest(data) });
       return;
     }
     if (request.method === 'GET' && path === '/api/events') {
@@ -729,7 +832,8 @@ export class RemoteServer {
       return;
     }
     if (request.method === 'POST') {
-      const body = await this.readBody(request);
+      // The body of a file write holds the whole text of the file, so its cap sits above the cap of the other calls.
+      const body = await this.readBody(request, path === '/api/files/write' ? WRITE_BODY_CAP : REQUEST_BYTE_CAP);
       const call = (body ?? {}) as Record<string, unknown>;
       const numericId = (callName: string): number => {
         if (typeof call.id !== 'number') {
@@ -754,6 +858,44 @@ export class RemoteServer {
         }
         return picks;
       };
+      if (path === '/api/files/write') {
+        if (typeof call.text !== 'string') {
+          this.answerText(response, 400, 'The file write call needs a text.');
+          return;
+        }
+        if (typeof call.digest !== 'string') {
+          this.answerText(response, 400, 'The file write call needs the digest of the file the client read.');
+          return;
+        }
+        const rootId = typeof call.root === 'string' && call.root ? call.root : 'workspace';
+        const filePath = typeof call.path === 'string' ? call.path : '';
+        const rootPath = await this.resolveFileRoot(rootId);
+        const segments = workspacePathSegments(filePath);
+        const file = rootPath ? await this.insidePath(segments, rootPath) : null;
+        if (!rootPath || !file) {
+          this.answerText(response, 403, 'The file is outside the allowed root or holds workspace configuration.');
+          return;
+        }
+        const info = await statPath(file);
+        if (!info || info.directory) {
+          this.answerText(response, 404, 'Not found.');
+          return;
+        }
+        if (Buffer.byteLength(call.text, 'utf-8') > FILE_BYTE_CAP) {
+          this.answerText(response, 413, 'The file is too large to save.');
+          return;
+        }
+        // The write replaces the whole file. A file that changed since the client read it refuses,
+        // so the buffer of a stale tab never covers a newer text.
+        const current = await readDataFile(file);
+        if (!current || fileDigest(current) !== call.digest) {
+          this.answerText(response, 409, 'The file changed since the tab read it. Read it again before you save.');
+          return;
+        }
+        await writeTextFile(file, call.text);
+        this.answerJson(response, { ok: true, digest: fileDigest(Buffer.from(call.text, 'utf-8')) });
+        return;
+      }
       if (path === '/api/permission/resolve') {
         // The card of the page sends the shape of the core call, so the guard of the contract reads
         // it: the scope of a remembered choice rides along.

@@ -2,11 +2,18 @@
  * Specs for the known paths: the longest matching folder rule decides, the root covers the whole
  * workspace, ties prefer the later entry, a stored name rides each rule, a `..` segment folds
  * before the match, an absolute rule covers a folder outside the workspace, and the pipeline asks
- * for file patch proposals.
+ * for file patch proposals. The access mode of a path reads its rule, or the ask of a path
+ * without a rule.
  */
 
 import { expect } from 'chai';
-import { matchPathRule, readPathRules, decidePermission, type PathRule } from '../../dist/shared/permissions.js';
+import {
+  matchPathRule,
+  pathAccessMode,
+  readPathRules,
+  decidePermission,
+  type PathRule,
+} from '../../dist/shared/permissions.js';
 import { isWorkspaceConfigPath } from '../../dist/shared/workspace.js';
 
 const ROOT = '/work/testbox';
@@ -49,6 +56,22 @@ describe('the known paths', () => {
     const rules: readonly PathRule[] = [{ path: '.', name: 'Everything', mode: 'deny' }];
     expect(matchPathRule(rules, `${ROOT}/anything/here.md`, ROOT)?.mode).to.equal('deny');
     expect(matchPathRule(rules, ROOT, ROOT)?.mode).to.equal('deny');
+  });
+
+  it('reads the access mode of a path: the mode of its rule, or ask without a rule', () => {
+    expect(pathAccessMode([], `${ROOT}/src/main.ts`, ROOT)).to.equal('ask');
+    expect(pathAccessMode([], ROOT, ROOT)).to.equal('ask');
+    const rules: readonly PathRule[] = [
+      { path: '.', name: 'Workspace', mode: 'ask-write' },
+      { path: 'src', name: 'Source', mode: 'allow' },
+      { path: 'src/secrets', name: 'Secrets', mode: 'deny' },
+    ];
+    expect(pathAccessMode(rules, ROOT, ROOT)).to.equal('ask-write');
+    expect(pathAccessMode(rules, `${ROOT}/docs/readme.md`, ROOT)).to.equal('ask-write');
+    expect(pathAccessMode(rules, `${ROOT}/src/main.ts`, ROOT)).to.equal('allow');
+    expect(pathAccessMode(rules, `${ROOT}/src/secrets/key.json`, ROOT)).to.equal('deny');
+    // A path outside the workspace and its rules asks too.
+    expect(pathAccessMode(rules, '/etc/passwd', ROOT)).to.equal('ask');
   });
 
   it('reads nothing outside the workspace', () => {

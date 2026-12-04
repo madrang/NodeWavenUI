@@ -10,6 +10,8 @@
 
 import { getWorkarea, type WorkareaView } from './workarea.js';
 import { readTextFile, writeTextFile } from './file-system.js';
+import { createIcon, type IconName } from './icons.js';
+import { log } from './logger.js';
 import type { TaskStore } from './task-store.js';
 
 /** The address of the editor page, served from the renderer origin of the workspace page. */
@@ -47,6 +49,17 @@ function fenceLanguage(path: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
 
+/** Builds one icon button of the view bar: one icon of the set in the box, the text as its tooltip. */
+function iconButton(label: string, title: string, icon: IconName): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'editor-view-button editor-view-icon';
+  button.title = title;
+  button.setAttribute('aria-label', label);
+  button.append(createIcon(icon));
+  return button;
+}
+
 /**
  * Opens one file in the editor view of the center workspace.
  *
@@ -62,7 +75,7 @@ export async function openEditorView(
   const text = await readTextFile(path);
   // eslint-disable-next-line local/prefer-truthiness -- an empty file reads as an empty string, only a failed read refuses the view
   if (text === null) {
-    console.warn(`[NodeWavenUI] the file "${path}" could not be read. The editor view stays closed.`);
+    log.editorView.warning('the file "%s" could not be read. The editor view stays closed.', path);
     return;
   }
   const workarea = getWorkarea();
@@ -76,11 +89,7 @@ export async function openEditorView(
   status.className = 'editor-view-status';
   let savedText = text;
 
-  const save = document.createElement('button');
-  save.type = 'button';
-  save.className = 'editor-view-button';
-  save.textContent = 'Save';
-  save.title = 'Write the buffer back to the file. Ctrl+S inside the editor does the same.';
+  const save = iconButton('Save', 'Write the buffer back to the file. Ctrl+S inside the editor does the same.', 'save');
   save.addEventListener('click', () => {
     void runSave();
   });
@@ -115,7 +124,7 @@ export async function openEditorView(
       page?.nodewavenEditor?.setText(text, { title: name });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.warn(`[NodeWavenUI] the editor view of "${path}" could not seed its buffer: ${message}`);
+      log.editorView.warning('the editor view of "%s" could not seed its buffer: %s', path, message);
     }
   });
 
@@ -172,11 +181,11 @@ export async function openEditorView(
   bar.className = 'editor-view-bar';
   bar.append(save);
   if (deps) {
-    const task = document.createElement('button');
-    task.type = 'button';
-    task.className = 'editor-view-button';
-    task.textContent = 'Task from selection';
-    task.title = 'Draft a task record that carries the selected code with its file and lines, then open the board.';
+    const task = iconButton(
+      'Task from selection',
+      'Task from selection: draft a task record that carries the selected code with its file and lines, then open the board.',
+      'task',
+    );
     task.addEventListener('click', () => {
       void taskFromSelection();
     });

@@ -102,6 +102,20 @@ export function matchPathRule(
   return match;
 }
 
+/**
+ * Reads the access mode one path shows with: the mode of its matching rule, or `ask` where no
+ * rule covers the path. Without a rule the agent tools ask through the pipeline, so `ask` is the
+ * level of every path that no known path names.
+ *
+ * @param rules The stored path rules.
+ * @param absolutePath The absolute path of the file or folder.
+ * @param workspaceRoot The absolute path of the workspace directory.
+ * @returns The access mode.
+ */
+export function pathAccessMode(rules: readonly PathRule[], absolutePath: string, workspaceRoot: string): PathRuleMode {
+  return matchPathRule(rules, absolutePath, workspaceRoot)?.mode ?? 'ask';
+}
+
 /** Reads one stored path rule list. A damaged list reads as empty. */
 export function readPathRules(value: unknown): readonly PathRule[] {
   if (!Array.isArray(value)) {

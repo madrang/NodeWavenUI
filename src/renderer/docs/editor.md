@@ -29,7 +29,7 @@ Every method answers with a confirmation string, except `getText` and `getSelect
 - `nodewavenEditor.replace(start, end, text)` — replaces one range, moves the caret behind the new text, and scrolls it into view.
 - `nodewavenEditor.select(start, end)` — sets the selection, focuses the editor, and scrolls into view.
 - `nodewavenEditor.getSelection()` — answers with `{ start, end }`.
-- `nodewavenEditor.setTitle(title)` — sets the title bar and the window title. An empty string hides the bar.
+- `nodewavenEditor.setTitle(title)` — sets the title bar and the window title. An empty string hides the bar. The bar also stays hidden while the center workspace frames the page, because the tab of the view names the document.
 - `nodewavenEditor.clear()` — empties the document and keeps the title.
 
 Example: write a draft, then replace one range.

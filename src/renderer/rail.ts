@@ -16,10 +16,13 @@
 import type { PermissionGate, PermissionRequestInfo } from './permission-gate.js';
 import { showContextMenu } from './context-menu.js';
 import { requireElement } from './dom.js';
-import { joinPath, listDirectoryNames, statPath } from './file-system.js';
+import { joinPath, listDirectoryNames, realPath, statPath } from './file-system.js';
 import { patchCounts, patchWaitsForReview, type PatchStore } from './patch-store.js';
 import type { TaskStatus } from '../shared/tasks.js';
 import type { JobRecord } from '../shared/jobs.js';
+import { pathAccessMode, type PathRule, type PathRuleMode } from '../shared/permissions.js';
+import { isAbsolutePath, workspacePathSegments } from '../shared/workspace.js';
+import { createAccessIndicator, createIcon, fileIconKind, type IconName } from './icons.js';
 import { translateMessage } from './locale/index.js';
 import type { JobStore } from './job-store.js';
 import { jobLatestRecord, jobScheduleLabel } from './task-board.js';
@@ -45,6 +48,9 @@ export interface RailDeps {
   readonly openTaskBoard: (id: string | null) => void;
   /** Opens one file of the tree in the editor view. The flag opens it in its own tab. */
   readonly openFile: (path: string, separateTab: boolean) => void;
+  /** Reads the configured known paths from settings, listed after the Workspace root in the files tree.
+   * When set, the tree waits for the first `refreshFiles()`, so that call runs after the rules load. */
+  readonly knownPaths?: () => readonly PathRule[];
 }
 
 /** One row of the events feed: one approval request, one patch proposal, or a task record. The
@@ -78,15 +84,6 @@ function eventTitleOf(request: PermissionRequestInfo): string {
 /** Reads the row meta of one request: the principal and the source that asked. */
 function eventMetaOf(request: PermissionRequestInfo): string {
   return request.source ? `${request.principal} · ${request.source}` : request.principal;
-}
-
-/** Reads the icon class of one file name: the extension, or the folder mark. */
-function fileIconClass(name: string, directory: boolean): string {
-  if (directory) {
-    return 'folder';
-  }
-  const extension = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-  return /^[a-z0-9]+$/.test(extension) ? extension : 'file';
 }
 
 /** Reads the sort rank of one feed row: a waiting row pins to the top, a live row follows, and a
@@ -123,7 +120,9 @@ export class AppRail {
   private openWidth = '';
   private filter: 'all' | 'pending' | 'completed' = 'all';
   private readonly events: RailEvent[] = [];
-  private readonly folders = new Map<HTMLElement, TreeFolder>();
+  /** The paths of the folders the user opened, as the tree spells them. A rebuild of the tree opens them again. */
+  private readonly openFolders = new Set<string>();
+  private fileTreeGeneration = 0;
 
   /**
    * @param deps The gate, the workspace path, and the tab activation callback.
@@ -215,7 +214,16 @@ export class AppRail {
     this.syncPending();
     this.renderTasks();
     this.renderSchedule();
-    void this.mountFolder(this.fileTree, this.deps.workspacePath, 0);
+    // The tree waits for the first `refreshFiles()` when the deps list the known paths, so the rules
+    // are loaded before it builds. Without them it builds here.
+    if (!this.deps.knownPaths) {
+      void this.mountRoots();
+    }
+  }
+
+  /** Rebuilds the files tree from the Workspace root and the configured known paths. */
+  refreshFiles(): void {
+    void this.mountRoots();
   }
 
   /** Records the outcome of one request the approval card of a tab resolved. */
@@ -609,6 +617,109 @@ export class AppRail {
     );
   }
 
+  /** Mounts the top-level roots of the files tree: the Workspace folder first, expanded, followed by
+   * each configured known path from settings. Every root row carries the access level of the agent
+   * on it. The roots compare by their real paths, the way the file routes of the remote server list
+   * them, and the modes read the real paths, the way the agent tools match them. Every known path
+   * resolves before the tree changes, and the rows land in one pass, so two runs that overlap never
+   * both append to the same tree. The folders the user opened open again. */
+  private async mountRoots(): Promise<void> {
+    const generation = (this.fileTreeGeneration += 1);
+    const rules = this.deps.knownPaths?.() ?? [];
+    const roots: { label: string; target: string; directory: boolean; mode: PathRuleMode }[] = [];
+    const workspace = await realPath(this.deps.workspacePath);
+    const seen = new Set<string>([workspacePathSegments(workspace).join('/')]);
+    for (const rule of rules) {
+      const target = isAbsolutePath(rule.path) ? rule.path : joinPath(this.deps.workspacePath, rule.path);
+      const real = await realPath(target);
+      const key = workspacePathSegments(real).join('/');
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const stat = await statPath(target);
+      if (generation !== this.fileTreeGeneration) {
+        return;
+      }
+      roots.push({
+        label: rule.name.trim() || rule.path.split(/[\\/]/).filter(Boolean).at(-1) || rule.path,
+        target,
+        directory: stat ? stat.directory : true,
+        mode: pathAccessMode(rules, real, workspace),
+      });
+    }
+    const spelled = this.deps.workspacePath;
+    if (generation !== this.fileTreeGeneration) {
+      return;
+    }
+    this.fileTree.replaceChildren();
+    // The Workspace root takes the grid icon of the set, and the mode of the root rule that covers it.
+    this.fileTree.append(
+      this.buildRootRow('Workspace', spelled, true, true, 'workspace', pathAccessMode(rules, workspace, workspace)),
+    );
+    for (const root of roots) {
+      // A file root reads its format from its own name: the label of the row is the name of the rule.
+      const file = root.target.split(/[\\/]/).filter(Boolean).at(-1) ?? root.target;
+      const icon = root.directory ? 'folder' : fileIconKind(file, false);
+      this.fileTree.append(
+        this.buildRootRow(root.label, root.target, root.directory, this.openFolders.has(root.target), icon, root.mode),
+      );
+    }
+  }
+
+  /** Builds one top-level root row for the files tree: a lazy folder or a file, its icon, and the
+   * access indicator of the agent at the right end. */
+  private buildRootRow(
+    name: string,
+    target: string,
+    directory: boolean,
+    openByDefault: boolean,
+    icon: IconName,
+    mode: PathRuleMode,
+  ): HTMLElement {
+    const row = document.createElement('div');
+    row.className = `rail-tree-row${directory ? ' folder' : ' file'}`;
+    row.style.setProperty('--d', '0');
+    row.title = target;
+    const twisty = document.createElement('span');
+    twisty.className = 'rail-twisty';
+    twisty.textContent = directory ? (openByDefault ? '▾' : '▸') : '';
+    const label = document.createElement('span');
+    label.className = 'rail-tree-label';
+    label.textContent = name;
+    row.append(twisty, createIcon(icon), label, createAccessIndicator(mode));
+    if (!directory) {
+      row.addEventListener('click', (click) => {
+        this.deps.openFile(target, click.ctrlKey);
+      });
+      return row;
+    }
+    const children = document.createElement('div');
+    children.className = 'rail-tree-children';
+    children.hidden = !openByDefault;
+    const folder: TreeFolder = { children, loaded: openByDefault, open: openByDefault };
+    if (openByDefault) {
+      void this.mountFolder(children, target, 1);
+    }
+    row.addEventListener('click', () => {
+      folder.open = !folder.open;
+      children.hidden = !folder.open;
+      twisty.textContent = folder.open ? '▾' : '▸';
+      if (folder.open) {
+        this.openFolders.add(target);
+      } else {
+        this.openFolders.delete(target);
+      }
+      if (folder.open && !folder.loaded) {
+        folder.loaded = true;
+        void this.mountFolder(children, target, 1);
+      }
+    });
+    const wrap = document.createElement('div');
+    wrap.append(row, children);
+    return wrap;
+  }
+
   /**
    * Loads the entries of one folder into its container and wires the folder rows.
    *
@@ -643,33 +754,41 @@ export class AppRail {
     const row = document.createElement('div');
     row.className = `rail-tree-row${entry.directory ? ' folder' : ' file'}`;
     row.style.setProperty('--d', String(depth));
+    const path = joinPath(directory, entry.name);
+    // A folder the user opened before a rebuild of the tree opens again.
+    const open = entry.directory && this.openFolders.has(path);
     const twisty = document.createElement('span');
     twisty.className = 'rail-twisty';
-    twisty.textContent = entry.directory ? '▸' : '';
-    const icon = document.createElement('span');
-    icon.className = `rail-file-icon ${fileIconClass(entry.name, entry.directory)}`;
+    twisty.textContent = entry.directory ? (open ? '▾' : '▸') : '';
     const label = document.createElement('span');
     label.textContent = entry.name;
-    row.append(twisty, icon, label);
+    row.append(twisty, createIcon(fileIconKind(entry.name, entry.directory)), label);
     if (!entry.directory) {
       row.title = 'Open the file in the editor. Hold CTRL to open it in its own tab.';
       row.addEventListener('click', (click) => {
-        this.deps.openFile(joinPath(directory, entry.name), click.ctrlKey);
+        this.deps.openFile(path, click.ctrlKey);
       });
       return row;
     }
     const children = document.createElement('div');
     children.className = 'rail-tree-children';
-    children.hidden = true;
-    const folder: TreeFolder = { children, loaded: false, open: false };
-    this.folders.set(row, folder);
+    children.hidden = !open;
+    const folder: TreeFolder = { children, loaded: open, open };
+    if (open) {
+      void this.mountFolder(children, path, depth + 1);
+    }
     row.addEventListener('click', () => {
       folder.open = !folder.open;
       children.hidden = !folder.open;
       twisty.textContent = folder.open ? '▾' : '▸';
+      if (folder.open) {
+        this.openFolders.add(path);
+      } else {
+        this.openFolders.delete(path);
+      }
       if (folder.open && !folder.loaded) {
         folder.loaded = true;
-        void this.mountFolder(children, joinPath(directory, entry.name), depth + 1);
+        void this.mountFolder(children, path, depth + 1);
       }
     });
     const wrap = document.createElement('div');

@@ -32,7 +32,12 @@ import {
 } from '../chat-cards/render.js';
 import type { CoreChatEntry } from '../../shared/core-api.js';
 import type { JobSchedule } from '../../shared/jobs.js';
-import { chatIdOfAgentSource, isChatAgentSource, type PrincipalKind } from '../../shared/permissions.js';
+import {
+  chatIdOfAgentSource,
+  isChatAgentSource,
+  type PathRuleMode,
+  type PrincipalKind,
+} from '../../shared/permissions.js';
 import {
   defaultSystemPromptIds,
   NONE_SYSTEM_PROMPT_SETUP_ID,
@@ -40,6 +45,7 @@ import {
   withPromptSelectorChange,
 } from '../../shared/system-prompts.js';
 import { languageOfPath } from '../text/highlight.js';
+import { createIcon, mountIcons, type IconName } from '../icons.js';
 import { appendCodeRuns, buildDiff, renderMarkdown } from '../text/render.js';
 import { PermissionRequestElement, type PermissionResolveDetail } from '../permission-request-element.js';
 import { PhoneRail, type RailSubject, scheduleLabel } from './rail.js';
@@ -181,7 +187,7 @@ const heldPromptPicks = new Map<string, readonly string[]>();
 const heldConnectionPicks = new Map<string, { providerId: string; model: string }>();
 
 const workspaceName = document.querySelector<HTMLElement>('#workspace-name');
-const connectionBadge = document.querySelector<HTMLElement>('#connection');
+const remoteSettingsButton = document.querySelector<HTMLButtonElement>('#remote-settings-button');
 const loginView = document.querySelector<HTMLElement>('#login');
 const remoteView = document.querySelector<HTMLElement>('#remote');
 const loginForm = document.querySelector<HTMLFormElement>('#login-form');
@@ -228,8 +234,16 @@ const rail = new PhoneRail({
   patchTasks: () => state.patches.tasks,
   tasks: () => state.tasks.records,
   jobs: () => state.jobs.jobs,
-  listFolder: async (path) => {
-    const answer = (await api(`/api/files/list?path=${encodeURIComponent(path)}`)) as { entries: readonly { name: string; directory: boolean }[] | null };
+  listRoots: async () => {
+    const answer = (await api('/api/files/roots')) as {
+      roots: readonly { id: string; name: string; directory: boolean; mode: PathRuleMode }[] | null;
+    };
+    return answer.roots;
+  },
+  listFolder: async (path, root = 'workspace') => {
+    const answer = (await api(`/api/files/list?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`)) as {
+      entries: readonly { name: string; directory: boolean }[] | null;
+    };
     return answer.entries;
   },
   openTab: (subject) => {
@@ -239,6 +253,8 @@ const rail = new PhoneRail({
     setTopHidden(false);
   },
 });
+// The static icons of the page mount here: every button that names its icon gets its glyph.
+mountIcons(document);
 rail.start();
 
 /** The chat mirror of the page. Every chat state lives in the worker core: the mirror reads the
@@ -324,7 +340,8 @@ function openStream(): void {
         showLogin('The event stream refused the connection.');
         return;
       }
-      setConnection('offline');
+      // A stream that ended opens again: the icon warns while the page waits.
+      setConnection('reconnecting');
       await new Promise((resolve) => {
         setTimeout(resolve, RECONNECT_MILLISECONDS);
       });
@@ -420,12 +437,105 @@ function dispatchFrame(frame: string): void {
   }
 }
 
-/** Sets the connection badge. */
-function setConnection(text: string): void {
-  if (connectionBadge) {
-    connectionBadge.textContent = text;
-    connectionBadge.classList.toggle('online', text === 'online');
+/** The connection states the settings icon and the settings panel carry. `reconnecting` covers a
+ * dropped stream that the page opens again on its own. `offline` covers a refused stream. */
+type ConnectionState = 'online' | 'reconnecting' | 'offline';
+
+/** The message of one connection state, for the settings panel. */
+const CONNECTION_MESSAGES: Readonly<Record<ConnectionState, string>> = {
+  online: 'The event stream of the workspace is connected.',
+  reconnecting: 'The event stream dropped. The page reconnects on its own.',
+  offline: 'The event stream refused the connection. Pair with the workspace again.',
+};
+
+/** The connection state the settings icon and the settings panel show. */
+let connectionState: ConnectionState = 'offline';
+
+/** The message of the settings panel: the message of the state, or the reason of a refusal. */
+let connectionMessage = CONNECTION_MESSAGES.offline;
+
+/** Sets the connection state of the settings icon and the settings panel. */
+function setConnection(state: ConnectionState, message?: string): void {
+  connectionState = state;
+  connectionMessage = message ?? CONNECTION_MESSAGES[state];
+  if (remoteSettingsButton) {
+    remoteSettingsButton.classList.toggle('online', state === 'online');
+    remoteSettingsButton.classList.toggle('reconnecting', state === 'reconnecting');
+    remoteSettingsButton.classList.toggle('offline', state === 'offline');
+    remoteSettingsButton.title = `Settings — ${state}`;
   }
+  renderSettingsPanel();
+}
+
+/** The client options of the remote page, stored in the local storage of the browser. */
+interface RemoteClientOptions {
+  /** True to wrap long lines in the file viewer. False shows one line as one row with a horizontal scroll. */
+  fileWrap: boolean;
+}
+
+/** The local storage key of the client options of the remote page. */
+const CLIENT_OPTIONS_KEY = 'nodewavenui-remote-options';
+
+/** Reads the stored client options of the remote page. A missing or damaged record reads as the defaults. */
+function readClientOptions(): RemoteClientOptions {
+  try {
+    const stored = JSON.parse(localStorage.getItem(CLIENT_OPTIONS_KEY) ?? '{}') as Record<string, unknown>;
+    return { fileWrap: typeof stored['fileWrap'] === 'boolean' ? stored['fileWrap'] : true };
+  } catch {
+    return { fileWrap: true };
+  }
+}
+
+/** Stores the client options of the remote page. */
+function writeClientOptions(options: RemoteClientOptions): void {
+  try {
+    localStorage.setItem(CLIENT_OPTIONS_KEY, JSON.stringify(options));
+  } catch {
+    // A storage that refuses keeps the option for the life of the page.
+  }
+}
+
+/** Applies the client options of the remote page to the document. */
+function applyClientOptions(options: RemoteClientOptions): void {
+  document.body.classList.toggle('file-no-wrap', !options.fileWrap);
+}
+
+/** Draws the settings panel: the connection state with its message, then the client options. */
+function renderSettingsPanel(): void {
+  const panel = document.querySelector<HTMLElement>('#remote-settings-panel');
+  if (!panel) {
+    return;
+  }
+  panel.replaceChildren();
+  const status = document.createElement('div');
+  status.className = 'remote-settings-status';
+  const dot = document.createElement('span');
+  dot.className = `remote-settings-dot ${connectionState}`;
+  const message = document.createElement('span');
+  message.textContent = connectionMessage;
+  status.append(dot, message);
+  const wrapRow = document.createElement('label');
+  wrapRow.className = 'remote-settings-toggle';
+  const toggle = document.createElement('input');
+  toggle.type = 'checkbox';
+  toggle.checked = readClientOptions().fileWrap;
+  toggle.addEventListener('change', () => {
+    writeClientOptions({ fileWrap: toggle.checked });
+    applyClientOptions({ fileWrap: toggle.checked });
+  });
+  const wrapLabel = document.createElement('span');
+  wrapLabel.textContent = 'Wrap lines in the file viewer';
+  wrapRow.append(toggle, wrapLabel);
+  panel.replaceChildren(status, wrapRow);
+}
+
+/** Toggles the settings panel of the page. */
+function toggleSettingsPanel(): void {
+  const panel = document.querySelector<HTMLElement>('#remote-settings-panel');
+  if (!panel) {
+    return;
+  }
+  panel.hidden = !panel.hidden;
 }
 
 /** Shows the login view with one status line. The rail closes with the remote view. */
@@ -470,8 +580,10 @@ const CHATS_TAB = 'chats';
 interface OpenTab {
   readonly id: string;
   readonly kind: RailSubject['kind'];
-  /** The key of the subject: the id of the record, or the path of the file. */
+  /** The key of the subject: the id of the record, or the key of the file (see `fileTabKey`). */
   readonly key: string;
+  /** The name of a root that is a file. Its tab shows the name until the file reads. */
+  name?: string;
   readonly group: HTMLSpanElement;
   readonly label: HTMLButtonElement;
   readonly section: HTMLElement;
@@ -482,16 +594,31 @@ interface OpenTab {
 /** The tabs the rail rows opened, in open order. */
 const openTabs: OpenTab[] = [];
 
+/** The ids of the file tabs that hold a draft the file does not hold yet, so the close of the tab
+ * asks first. */
+const fileDraftTabs = new Set<string>();
+
 /** The number the next tab takes. */
 let nextTabNumber = 0;
 
 /** The id of the tab that shows. */
 let activeTabId = CHATS_TAB;
 
+/** The key of one file tab: the id of its root and its path under the root, each percent-encoded,
+ * so a separator in either never splits the key. */
+function fileTabKey(root: string, path: string): string {
+  return `${encodeURIComponent(root)}|${encodeURIComponent(path)}`;
+}
+
 /** Opens the tab of one rail row subject: the tab that already holds it activates, and a new
  * subject takes a new tab at the left of the strip. */
 function openTab(subject: RailSubject): void {
-  const key = subject.kind === 'file' ? subject.path : subject.kind === 'new-task' ? 'new-task' : String(subject.id);
+  const key =
+    subject.kind === 'file' ?
+      fileTabKey(subject.root ?? 'workspace', subject.path) :
+      subject.kind === 'new-task' ?
+        'new-task' :
+        String(subject.id);
   let tab = openTabs.find((candidate) => candidate.kind === subject.kind && candidate.key === key);
   if (!tab) {
     nextTabNumber += 1;
@@ -517,6 +644,10 @@ function openTab(subject: RailSubject): void {
     section.id = `view-${id}`;
     section.hidden = true;
     tab = { id, kind: subject.kind, key, group, label, section, content: null };
+    // A root that is a file shows the name of its rule until the file reads.
+    if (subject.kind === 'file' && !subject.path && subject.name) {
+      tab.name = subject.name;
+    }
     openTabs.push(tab);
     document.querySelector<HTMLElement>('#open-tabs')?.append(group);
     remoteView?.append(section);
@@ -525,13 +656,18 @@ function openTab(subject: RailSubject): void {
   showTab(tab.id);
 }
 
-/** Closes one tab. A closed tab drops any unsaved edit form input in memory, like Cancel. The chats
- * tab shows when the closed tab was the one that showed. */
+/** Closes one tab. A closed tab drops any unsaved edit form input in memory, like Cancel, and a
+ * file tab that holds an unsaved draft asks first. The chats tab shows when the closed tab was the
+ * one that showed. */
 function closeTab(id: string): void {
   const index = openTabs.findIndex((candidate) => candidate.id === id);
   if (index < 0) {
     return;
   }
+  if (fileDraftTabs.has(id) && !window.confirm('The file tab holds changes that were not saved. Close it?')) {
+    return;
+  }
+  fileDraftTabs.delete(id);
   const [tab] = openTabs.splice(index, 1);
   if (tab && editingTaskId && tab.section.querySelector('form.task-edit')) {
     taskDrafts.delete(editingTaskId);
@@ -601,14 +737,21 @@ function renderTab(tab: OpenTab): void {
     content = jobCard(job);
     title = job?.title ?? 'Job';
   } else {
-    title = tab.key.split('/').at(-1) ?? tab.key;
+    const [encodedRoot = '', encodedPath = ''] = tab.key.split('|');
+    const root = decodeURIComponent(encodedRoot);
+    const filePath = decodeURIComponent(encodedPath);
+    title = filePath ? (filePath.split('/').at(-1) ?? filePath) : (tab.name ?? root);
+    tab.section.classList.add('file-tab-section');
+    if (content && tab.section.contains(content)) {
+      return;
+    }
     if (!content) {
       // The file reads once. A refused or missing file shows its reason in the tab.
       content = document.createElement('div');
       content.className = 'card';
       content.textContent = 'Loading…';
       tab.content = content;
-      void loadFile(tab, tab.key);
+      void loadFile(tab, filePath, root);
     }
   }
   tab.section.replaceChildren(...(content ? [content] : []));
@@ -617,17 +760,218 @@ function renderTab(tab: OpenTab): void {
   tab.label.title = title;
 }
 
-/** Loads one file of the workspace into its tab: markdown renders, code highlights through the text
- * stack, and every other text shows plain. */
-async function loadFile(tab: OpenTab, path: string): Promise<void> {
+/** Builds one icon button of the remote file toolbar: one icon of the set in the button, the text
+ * in its tooltip. */
+function fileIconButton(label: string, title: string, icon: IconName): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'file-view-icon';
+  button.title = title;
+  button.setAttribute('aria-label', label);
+  button.append(createIcon(icon));
+  return button;
+}
+
+/** Reads the fence language of one file path: its extension, or an empty string. */
+function fileFenceLanguage(path: string): string {
+  const name = path.split('/').at(-1) ?? path;
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+/** Reads the offsets of the text selection in the body of a file tab, or null when the selection
+ * sits outside the body. The code view keeps the text of the file in its nodes, so a range from
+ * the start of the body reads the offsets of the selection. The markdown view renders another
+ * text, so the selection finds its first occurrence in the file. */
+function fileSelectionOffsets(body: Element, text: string): { start: number; end: number } | null {
+  const selection = window.getSelection();
+  const anchor = selection?.anchorNode;
+  const focus = selection?.focusNode;
+  if (!selection || !anchor || !focus || !body.contains(anchor) || !body.contains(focus)) {
+    return null;
+  }
+  if (body instanceof HTMLPreElement && body.classList.contains('file-view')) {
+    const range = document.createRange();
+    range.setStart(body, 0);
+    range.setEnd(anchor, selection.anchorOffset);
+    const start = range.toString().length;
+    range.setEnd(focus, selection.focusOffset);
+    const end = range.toString().length;
+    return { start: Math.min(start, end), end: Math.max(start, end) };
+  }
+  const snippet = selection.toString();
+  const index = snippet ? text.indexOf(snippet) : -1;
+  return index < 0 ? null : { start: index, end: index + snippet.length };
+}
+
+/** Loads one file of a root into its tab: a pinned toolbar over a scrollable file body. */
+async function loadFile(tab: OpenTab, path: string, root = 'workspace'): Promise<void> {
   const card = tab.content;
   if (!card) {
     return;
   }
   try {
-    const answer = (await api(`/api/files/read?path=${encodeURIComponent(path)}`)) as { text?: string; binary?: boolean };
-    card.className = answer.binary ? 'card' : 'file-view-card';
-    card.replaceChildren(fileBody(path, answer));
+    const answer = (await api(`/api/files/read?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`)) as {
+      path?: string;
+      text?: string;
+      binary?: boolean;
+      digest?: string;
+    };
+    const displayPath = answer.path || path;
+    const baseName = displayPath.split('/').at(-1) ?? displayPath;
+    if (!path && displayPath) {
+      tab.label.textContent = displayPath;
+      tab.label.title = displayPath;
+    }
+    if (answer.binary) {
+      card.className = 'card';
+      card.replaceChildren(fileBody(displayPath, answer));
+      return;
+    }
+    // The text of the last save, and the draft of the editor. The draft survives the edit mode, so
+    // a user that leaves the mode to read the file keeps the changes. The digest names the bytes of
+    // the file as the tab read them: each save carries it, and the server refuses a file that
+    // changed since.
+    let savedText = answer.text ?? '';
+    let draftText = savedText;
+    let savedDigest = typeof answer.digest === 'string' ? answer.digest : '';
+    let textarea: HTMLTextAreaElement | null = null;
+
+    const status = document.createElement('span');
+    status.className = 'file-view-status';
+
+    const scroll = document.createElement('div');
+    scroll.className = 'file-tab-scroll';
+    card.className = 'file-view-card';
+    card.replaceChildren(fileBody(displayPath, { text: draftText }));
+    scroll.append(card);
+
+    /** Marks the tab while its draft differs from the file, so the close of the tab asks first. */
+    const trackDraft = (): void => {
+      if (draftText === savedText) {
+        fileDraftTabs.delete(tab.id);
+      } else {
+        fileDraftTabs.add(tab.id);
+      }
+    };
+
+    const editButton = fileIconButton('Edit', 'Toggle edit mode to modify the file.', 'edit');
+    const saveButton = fileIconButton('Save', 'Save: write the buffer back to the file.', 'save');
+    const taskButton = fileIconButton(
+      'Task from selection',
+      'Task from selection: draft a task record that carries the selected text with its file and lines.',
+      'task',
+    );
+
+    editButton.addEventListener('click', () => {
+      const editing = editButton.classList.toggle('active');
+      if (editing) {
+        textarea = document.createElement('textarea');
+        textarea.className = 'file-view-editor';
+        textarea.value = draftText;
+        textarea.spellcheck = false;
+        textarea.addEventListener('input', () => {
+          draftText = textarea?.value ?? draftText;
+          trackDraft();
+        });
+        card.replaceChildren(textarea);
+      } else {
+        draftText = textarea?.value ?? draftText;
+        textarea = null;
+        card.replaceChildren(fileBody(displayPath, { text: draftText }));
+      }
+      trackDraft();
+    });
+
+    saveButton.addEventListener('click', () => {
+      void (async () => {
+        const current = textarea ? textarea.value : draftText;
+        if (current === savedText) {
+          status.textContent = 'Nothing to save.';
+          return;
+        }
+        // A save replaces the whole file. The question names it, so a mis-tap on a phone stops here.
+        if (!window.confirm(`Save "${displayPath}"? The file on disk is replaced.`)) {
+          status.textContent = 'The save was cancelled.';
+          return;
+        }
+        try {
+          const written = (await api('/api/files/write', {
+            method: 'POST',
+            body: JSON.stringify({ root, path, text: current, digest: savedDigest }),
+          })) as { digest?: unknown };
+          // The answer names the bytes the save wrote, so a second save passes its own check.
+          savedDigest = typeof written.digest === 'string' ? written.digest : savedDigest;
+          savedText = current;
+          trackDraft();
+          status.textContent = `Saved ${displayPath} ${new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })}`;
+          tab.label.textContent = displayPath;
+          tab.label.title = displayPath;
+        } catch (error) {
+          status.textContent = `The save of ${displayPath} failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      })();
+    });
+
+    taskButton.addEventListener('click', () => {
+      void (async () => {
+        let snippet = '';
+        let lineStart = 1;
+        let lineEnd = 1;
+        if (textarea) {
+          const start = Math.min(textarea.selectionStart, textarea.selectionEnd);
+          const end = Math.max(textarea.selectionStart, textarea.selectionEnd);
+          snippet = textarea.value.slice(start, end);
+          lineStart = textarea.value.slice(0, start).split('\n').length;
+          lineEnd = lineStart + snippet.split('\n').length - 1;
+        } else {
+          const body = card.firstElementChild;
+          const offsets = body ? fileSelectionOffsets(body, draftText) : null;
+          if (offsets) {
+            snippet = draftText.slice(offsets.start, offsets.end);
+            lineStart = draftText.slice(0, offsets.start).split('\n').length;
+            lineEnd = lineStart + snippet.split('\n').length - 1;
+          }
+        }
+        if (snippet.trim().length === 0) {
+          status.textContent = 'Select text in the file first.';
+          return;
+        }
+        const range = lineStart === lineEnd ? `${lineStart}` : `${lineStart}-${lineEnd}`;
+        const language = fileFenceLanguage(displayPath);
+        try {
+          const created = (await api('/api/task/create', {
+            method: 'POST',
+            body: JSON.stringify({
+              input: {
+                title: `${baseName}:${range}`,
+                description: `File: ${displayPath} lines ${range}\n\n\`\`\`${language}\n${snippet}\n\`\`\``,
+                goal: '',
+                origin: 'user',
+                originChatId: null,
+                parentTaskId: null,
+                blockedBy: [],
+              },
+            }),
+          })) as { task?: TaskItem };
+          if (created.task && typeof created.task.id === 'string') {
+            if (!state.tasks.records.some((candidate) => candidate.id === created.task!.id)) {
+              state.tasks.records = [...state.tasks.records, created.task];
+              rail.refresh('tasks');
+            }
+            status.textContent = `Task ${created.task.id.slice(0, 8)} drafted.`;
+            openTab({ kind: 'task', id: created.task.id });
+          }
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : String(error);
+        }
+      })();
+    });
+
+    const bar = document.createElement('div');
+    bar.className = 'file-view-bar';
+    bar.append(saveButton, taskButton, editButton, status);
+    tab.section.replaceChildren(bar, scroll);
   } catch (error) {
     card.className = 'card';
     card.textContent = error instanceof Error ? error.message : String(error);
@@ -2013,6 +2357,14 @@ loginForm?.addEventListener('submit', async (event) => {
 // the permission cards of the chats and of the approval tabs: the elements register before the first render.
 JsonViewerElement.define();
 PermissionRequestElement.define();
+
+// The settings of the remote client: the gear opens its panel from the first tap, the panel draws
+// the state of the page before the stream connects, and the stored option applies before the first
+// file tab opens. The calls stand after the declarations they read, so none of them reads a
+// constant before its initialization.
+remoteSettingsButton?.addEventListener('click', toggleSettingsPanel);
+applyClientOptions(readClientOptions());
+renderSettingsPanel();
 
 // The boot: the fragment token pairs at once, a stored bearer tries the stream.
 void (async () => {

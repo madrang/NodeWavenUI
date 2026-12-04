@@ -25,6 +25,7 @@ const bridge = {
     remove: (path) => ipcRenderer.invoke(`${CHANNEL}:fs:remove`, path),
     rename: (from, to) => ipcRenderer.invoke(`${CHANNEL}:fs:rename`, from, to),
     stat: (path) => ipcRenderer.invoke(`${CHANNEL}:fs:stat`, path),
+    realpath: (path) => ipcRenderer.invoke(`${CHANNEL}:fs:realpath`, path),
   },
   app: {
     version: () => ipcRenderer.invoke(`${CHANNEL}:app:version`),

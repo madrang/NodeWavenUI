@@ -201,6 +201,7 @@ export class MainApp implements McpSessionSink {
           this.renderChatStatus();
         },
         listAgentTools: () => this.agentTools,
+        workspacePath: this.workspacePath,
       },
     );
     this.messages = new ChatRenderer(requireElement<HTMLOListElement>('#chat-messages'), {
@@ -284,9 +285,14 @@ export class MainApp implements McpSessionSink {
           this.taskStore ? { store: this.taskStore, openBoard: (id) => this.openTaskBoard(id) } : null,
         );
       },
+      knownPaths: () => this.settingsView.pathRules,
     });
     this.rail.start();
     await this.settingsView.start();
+    this.rail.refreshFiles();
+    this.settingsView.onPathRulesChange(() => {
+      this.rail?.refreshFiles();
+    });
     requireElement<HTMLButtonElement>('#app-close').addEventListener('click', () => {
       void closeWindow();
     });

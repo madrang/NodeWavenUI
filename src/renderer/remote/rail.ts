@@ -13,7 +13,9 @@
  */
 
 import type { JobSchedule } from '../../shared/jobs.js';
+import type { PathRuleMode } from '../../shared/permissions.js';
 import type { TaskStatus } from '../../shared/tasks.js';
+import { createAccessIndicator, createIcon, fileIconKind } from '../icons.js';
 
 /** The slice of one pending ask the feed reads. */
 export interface RailAsk {
@@ -62,14 +64,26 @@ export interface RailJob {
   readonly createdAt: string;
 }
 
-/** What one rail row or action opens in the tab strip of the page. */
+/** What one rail row or action opens in the tab strip of the page. A file names its root (`workspace`,
+ * or `known:` with the path of its rule) and its path under the root. A root that is a file carries
+ * the name of its rule, so its tab shows that name until the file reads. */
 export type RailSubject =
   | { readonly kind: 'approval'; readonly id: number } |
   { readonly kind: 'patch'; readonly id: number } |
   { readonly kind: 'task'; readonly id: string } |
   { readonly kind: 'new-task' } |
   { readonly kind: 'job'; readonly id: string } |
-  { readonly kind: 'file'; readonly path: string };
+  { readonly kind: 'file'; readonly path: string; readonly root?: string; readonly name?: string };
+
+/** One top-level root of the files tree: the workspace or a configured known path. The id is
+ * `workspace`, or `known:` with the path of the rule, so it keeps its meaning while the rule lives.
+ * The access mode is the level of the agent on the root, for the indicator of its row. */
+export interface RailFileRoot {
+  readonly id: string;
+  readonly name: string;
+  readonly directory: boolean;
+  readonly mode: PathRuleMode;
+}
 
 /** One entry of one folder of the files tree, as the file route lists it. */
 export interface RailFileEntry {
@@ -85,8 +99,11 @@ export interface PhoneRailDeps {
   readonly patchTasks: () => readonly { readonly id: number; readonly title: string }[];
   readonly tasks: () => readonly RailTask[];
   readonly jobs: () => readonly RailJob[];
-  /** Lists one folder of the workspace by its relative path. Null when the folder cannot be read. */
-  readonly listFolder: (path: string) => Promise<readonly RailFileEntry[] | null>;
+  /** Lists the top-level roots of the files tree: Workspace first, followed by configured known paths. */
+  readonly listRoots: () => Promise<readonly RailFileRoot[] | null>;
+  /** Lists one folder under a root by its relative path. Null when the folder cannot be read.
+   * The root is `workspace`, or `known:` with the path of the rule. */
+  readonly listFolder: (path: string, root?: string) => Promise<readonly RailFileEntry[] | null>;
   /** Opens the tab of one rail row. The drawer closes with the tap. */
   readonly openTab: (subject: RailSubject) => void;
   /** Runs when the drawer opens, so the page returns any hidden top bar above it. */
@@ -143,15 +160,6 @@ function eventTitleOf(ask: RailAsk): string {
 /** Reads the row meta of one request: the principal and the source that asked. */
 function eventMetaOf(ask: RailAsk): string {
   return ask.source ? `${ask.principal} · ${ask.source}` : ask.principal;
-}
-
-/** Reads the icon class of one file name: the extension, or the folder mark. */
-function fileIconClass(name: string, directory: boolean): string {
-  if (directory) {
-    return 'folder';
-  }
-  const extension = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-  return /^[a-z0-9]+$/.test(extension) ? extension : 'file';
 }
 
 /** Reads one instant as a clock time: the hour and the minute. */
@@ -219,7 +227,6 @@ export class PhoneRail {
   private filter: 'all' | 'pending' | 'completed' = 'all';
   /** The permission asks of the feed, pending and completed. The list lives in the memory of the page. */
   private readonly approvals: RailEvent[] = [];
-  private readonly folders = new Map<HTMLElement, TreeFolder>();
   private treeLoaded = false;
 
   /**
@@ -327,7 +334,7 @@ export class PhoneRail {
     }
     if (name === 'files' && !this.treeLoaded) {
       this.treeLoaded = true;
-      void this.mountFolder(this.fileTree, '', 0).then((loaded) => {
+      void this.mountRoots().then((loaded) => {
         if (!loaded) {
           this.treeLoaded = false;
         }
@@ -631,17 +638,95 @@ export class PhoneRail {
   }
 
   /**
+   * Loads the top-level roots of the files tree: Workspace first (expanded), followed by configured
+   * known paths from settings.
+   *
+   * @returns True when the roots loaded, false when the read failed.
+   */
+  private async mountRoots(): Promise<boolean> {
+    let roots: readonly RailFileRoot[] | null;
+    try {
+      roots = await this.deps.listRoots();
+    } catch {
+      roots = null;
+    }
+    this.fileTree.replaceChildren();
+    if (!roots) {
+      const note = document.createElement('p');
+      note.className = 'rail-empty';
+      note.textContent = 'The folder cannot be read.';
+      this.fileTree.append(note);
+      return false;
+    }
+    for (const root of roots) {
+      this.fileTree.append(this.buildRootRow(root, root.id === 'workspace'));
+    }
+    return true;
+  }
+
+  /** Builds one top-level root row for the files tree: a lazy folder or a single file, its icon, and
+   * the access indicator of the agent at the right end. */
+  private buildRootRow(root: RailFileRoot, openByDefault: boolean): HTMLElement {
+    const row = document.createElement('div');
+    row.className = `rail-tree-row${root.directory ? ' folder' : ' file'}`;
+    row.style.setProperty('--d', '0');
+    const twisty = document.createElement('span');
+    twisty.className = 'rail-twisty';
+    twisty.textContent = root.directory ? (openByDefault ? '▾' : '▸') : '';
+    const label = document.createElement('span');
+    label.className = 'rail-tree-label';
+    label.textContent = root.name;
+    const icon = root.id === 'workspace' ? 'workspace' : root.directory ? 'folder' : fileIconKind(root.name, false);
+    row.append(twisty, createIcon(icon), label, createAccessIndicator(root.mode));
+    if (!root.directory) {
+      row.title = 'Open the file in a tab.';
+      row.addEventListener('click', () => {
+        this.openSubject({ kind: 'file', path: '', root: root.id, name: root.name });
+      });
+      return row;
+    }
+    const children = document.createElement('div');
+    children.className = 'rail-tree-children';
+    children.hidden = !openByDefault;
+    const folder: TreeFolder = { children, loaded: openByDefault, open: openByDefault };
+    if (openByDefault) {
+      void this.mountFolder(children, '', 1, root.id).then((loaded) => {
+        if (!loaded) {
+          folder.loaded = false;
+        }
+      });
+    }
+    row.addEventListener('click', () => {
+      folder.open = !folder.open;
+      children.hidden = !folder.open;
+      twisty.textContent = folder.open ? '▾' : '▸';
+      if (folder.open && !folder.loaded) {
+        folder.loaded = true;
+        void this.mountFolder(children, '', 1, root.id).then((loaded) => {
+          if (!loaded) {
+            folder.loaded = false;
+          }
+        });
+      }
+    });
+    const wrap = document.createElement('div');
+    wrap.append(row, children);
+    return wrap;
+  }
+
+  /**
    * Loads the entries of one folder into its container and wires the folder rows.
    *
    * @param container The element that holds the rows of one directory level.
-   * @param directory The workspace-relative path of the directory. Empty names the workspace root.
+   * @param directory The root-relative path of the directory. Empty names the root itself.
    * @param depth The tree depth of the rows, for the indent.
+   * @param root The file root id (`workspace`, or `known:` with the path of the rule).
    * @returns True when the folder loaded, false when the read failed.
    */
-  private async mountFolder(container: HTMLElement, directory: string, depth: number): Promise<boolean> {
+  private async mountFolder(container: HTMLElement, directory: string, depth: number, root = 'workspace'): Promise<boolean> {
     let entries: readonly RailFileEntry[] | null;
     try {
-      entries = await this.deps.listFolder(directory);
+      entries = await this.deps.listFolder(directory, root);
     } catch {
       entries = null;
     }
@@ -655,30 +740,28 @@ export class PhoneRail {
     }
     // The listing of the server already orders the folders first, then the names.
     for (const entry of entries) {
-      container.append(this.buildTreeRow(directory, entry, depth));
+      container.append(this.buildTreeRow(directory, entry, depth, root));
     }
     return true;
   }
 
   /** Builds one tree row: a lazy folder with its twisty, or a plain file line that opens the file
    * in a tab. */
-  private buildTreeRow(directory: string, entry: RailFileEntry, depth: number): HTMLElement {
+  private buildTreeRow(directory: string, entry: RailFileEntry, depth: number, root = 'workspace'): HTMLElement {
     const row = document.createElement('div');
     row.className = `rail-tree-row${entry.directory ? ' folder' : ' file'}`;
     row.style.setProperty('--d', String(depth));
     const twisty = document.createElement('span');
     twisty.className = 'rail-twisty';
     twisty.textContent = entry.directory ? '▸' : '';
-    const icon = document.createElement('span');
-    icon.className = `rail-file-icon ${fileIconClass(entry.name, entry.directory)}`;
     const label = document.createElement('span');
     label.textContent = entry.name;
-    row.append(twisty, icon, label);
+    row.append(twisty, createIcon(fileIconKind(entry.name, entry.directory)), label);
     const path = joinPath(directory, entry.name);
     if (!entry.directory) {
       row.title = 'Open the file in a tab.';
       row.addEventListener('click', () => {
-        this.openSubject({ kind: 'file', path });
+        this.openSubject({ kind: 'file', path, root });
       });
       return row;
     }
@@ -686,14 +769,13 @@ export class PhoneRail {
     children.className = 'rail-tree-children';
     children.hidden = true;
     const folder: TreeFolder = { children, loaded: false, open: false };
-    this.folders.set(row, folder);
     row.addEventListener('click', () => {
       folder.open = !folder.open;
       children.hidden = !folder.open;
       twisty.textContent = folder.open ? '▾' : '▸';
       if (folder.open && !folder.loaded) {
         folder.loaded = true;
-        void this.mountFolder(children, path, depth + 1).then((loaded) => {
+        void this.mountFolder(children, path, depth + 1, root).then((loaded) => {
           if (!loaded) {
             folder.loaded = false;
           }
