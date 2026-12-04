@@ -1,4 +1,5 @@
-/* The "Dark Gray" theme. The default palette: it also styles the root without a data-theme attribute. */
+/* The "Dark Gray" theme. The default palette: it also styles the root without a data-theme attribute.
+   A monochrome palette: the accent is a silver. Only the error color and the chart colors keep a hue. */
 :root,
 :root[data-theme='dark-gray'] {
   color-scheme: dark;
@@ -8,14 +9,16 @@
   --muted: #9aa4b2;
   --surface: #232830;
   --field: #1b1f26;
-  --border: #363c47;
-  --accent: #4f8cff;
-  --on-accent: #ffffff;
-  --error: #ff7a7a;
-  /* The strong accent fills what carries text, where the plain accent misses the contrast bar. */
-  --accent-strong: #386ede;
-  /* The categorical palette of the Graphs window: distinct hues that never reuse the semantic colors. */
-  --chart-1: #4f8cff;
+  --border: #505969;
+  --accent: #b8beca;
+  --on-accent: #15181d;
+  --error: #ff8181;
+  /* The silver accent marks and reads between the text and the muted color in lightness. The strong accent is the
+     brighter silver that fills what carries text, and its dark text keeps the contrast. */
+  --accent-strong: #d8dce6;
+  /* The categorical palette of the Graphs window: distinct hues that never reuse the semantic colors.
+     The first series takes the silver accent. */
+  --chart-1: #b8beca;
   --chart-2: #3dd68c;
   --chart-3: #e8b34b;
   --chart-4: #b58cff;

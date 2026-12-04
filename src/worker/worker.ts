@@ -12,7 +12,7 @@ import { bindRecordForwarder, log } from './logger.js';
 import { JsonFileStorage } from '../storage/json-file.js';
 import { readEncryptionSuite, type EncryptionSuiteId } from '../storage/encryption.js';
 import type { StorageBackend } from '../storage/storage.js';
-import { WorkspaceSettingsStore, SHARED_STORAGES_KEY } from '../storage/settings-store.js';
+import { WorkspaceSettingsStore, SHARED_STORAGES_KEY, THEME_KEY } from '../storage/settings-store.js';
 import { StorageShareRegistry, type SharedStorageSetupSource } from '../storage/share-registry.js';
 import { OpenAiInferenceProvider } from '../providers/openai.js';
 import { setHarnessDocLoader } from '../shared/harness-docs.js';
@@ -553,6 +553,10 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
       // The sharing record opens the shared storages the read tool serves, so a saved record applies at once.
       if (request.key === SHARED_STORAGES_KEY) {
         await refreshStorageShares();
+      }
+      // The phone page follows the theme of the workspace, so the saved choice reaches its open streams.
+      if (request.key === THEME_KEY) {
+        remote?.broadcastTheme();
       }
       replyValue(id, null);
       return;

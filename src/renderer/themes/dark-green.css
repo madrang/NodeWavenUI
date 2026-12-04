@@ -2,15 +2,16 @@
 :root[data-theme='dark-green'] {
   color-scheme: dark;
   accent-color: var(--accent);
-  --bg: #161f19;
+  /* The page, the surface, and the field sit close to black and keep the hue of the theme. */
+  --bg: #07110a;
   --text: #dfe9e0;
   --muted: #96a89a;
-  --surface: #233026;
-  --field: #1a251d;
-  --border: #37473b;
+  --surface: #0e1e12;
+  --field: #09160d;
+  --border: #4b6150;
   --accent: #58bd85;
   --on-accent: #0a1810;
-  --error: #ff8d80;
+  --error: #ff8e81;
   /* The strong accent fills what carries text. Its dark text keeps the contrast through the darker green. */
   --accent-strong: #3fa273;
   /* The categorical palette of the Graphs window: distinct hues that never reuse the semantic colors.

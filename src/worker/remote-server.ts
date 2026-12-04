@@ -29,6 +29,7 @@ import {
 } from '../shared/core-api.js';
 import { BodyLimitError, readRequestBody } from '../shared/http-body.js';
 import { pathAccessMode, type PathRule, type PathRuleMode } from '../shared/permissions.js';
+import { BUILT_IN_THEMES_FOLDER, DEFAULT_THEME_ID, isThemeId, USER_THEMES_FOLDER } from '../shared/themes.js';
 import { readSystemPromptIds } from '../shared/system-prompts.js';
 import { log } from './logger.js';
 import {
@@ -413,6 +414,12 @@ export class RemoteServer {
     }
   }
 
+  /** Pushes the theme of the workspace to every open stream of the phone pages. The core calls this
+   * when a surface saves the theme record. */
+  broadcastTheme(): void {
+    void this.currentTheme().then((theme) => this.broadcast('theme', { theme }));
+  }
+
   /** Builds the pairing QR image of the current address and token. */
   async pairingQr(): Promise<string> {
     return this.buildQr(`${this.origin()}/#token=${this.token}`);
@@ -539,9 +546,26 @@ export class RemoteServer {
     return text.length === 0 ? null : JSON.parse(text);
   }
 
+  /** Reads the theme the phone page shows: the stored choice while its file sits in one of the two
+   * themes folders of the app root, else the default, the way the registry of the pages resolves it.
+   * A failed read answers the default too, because the theme is no reason to fail a state answer. */
+  private async currentTheme(): Promise<string> {
+    try {
+      const stored = await this.store.loadThemePreference();
+      const folders = [USER_THEMES_FOLDER, BUILT_IN_THEMES_FOLDER];
+      if (isThemeId(stored) && folders.some((folder) => existsSync(join(this.appRoot, folder, `${stored}.css`)))) {
+        return stored;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.worker.warning(`the theme of the workspace could not be read, the phone page keeps the default theme: ${message}`);
+    }
+    return DEFAULT_THEME_ID;
+  }
+
   /** Serves one static file of the phone page. The `text`, `chat-cards`, `libs`, and `themes`
    * folders of the renderer build join the page folder, with the json-viewer element module, so
-   * the phone carries the text stack, the chat cards, Prism, and the default theme like the app.
+   * the phone carries the text stack, the chat cards, Prism, and the theme files like the app.
    * The icon set joins the same way: the rail, the file tab, and the page name their glyphs.
    * The system prompt module of the shared build joins the same way, with the harness document
    * module it reads: the setup card shapes its prompt selectors with the helpers of the app. */
@@ -572,7 +596,12 @@ export class RemoteServer {
       relative === 'shared/tasks.js' ||
       relative === 'shared/permissions.js' ||
       relative === 'shared/workspace.js';
-    const root = core ? join(this.appRoot, 'dist') : shared ? join(this.appRoot, 'dist', 'renderer') : base;
+    // A theme file of the user folder of the app root replaces the built-in file of its name, the way
+    // the registry of the app resolves the two folders. The root moves up to the app root for that
+    // file alone, and the spelling of the request must stay inside the user folder.
+    const userTheme = relative.startsWith('themes/') ? normalize(join(this.appRoot, relative)) : '';
+    const fromUserFolder = userTheme.startsWith(`${join(this.appRoot, USER_THEMES_FOLDER)}${sep}`) && existsSync(userTheme);
+    const root = fromUserFolder ? this.appRoot : core ? join(this.appRoot, 'dist') : shared ? join(this.appRoot, 'dist', 'renderer') : base;
     const resolved = normalize(join(root, relative));
     if (!resolved.startsWith(`${root}/`) || !existsSync(resolved)) {
       return false;
@@ -727,6 +756,7 @@ export class RemoteServer {
         JSON.stringify({
           name: this.state.workspaceName(),
           prompts,
+          theme: await this.currentTheme(),
           permission: this.state.permission(),
           patches: this.state.patches(),
           tasks: this.state.tasks(),
@@ -807,6 +837,7 @@ export class RemoteServer {
       response.write(`event: state\ndata: ${JSON.stringify({
         name: this.state.workspaceName(),
         prompts,
+        theme: await this.currentTheme(),
         permission: this.state.permission(),
         patches: this.state.patches(),
         tasks: this.state.tasks(),

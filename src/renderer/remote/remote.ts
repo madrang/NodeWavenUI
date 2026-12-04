@@ -10,6 +10,8 @@
  * bar. A tap on one of its rows opens the tab of the subject: the approval card, the patch review,
  * the task record, the job, or the file. The tabs sit at the left of the strip under the top bar,
  * the chats tab stays pinned at the right, and both bars leave while a tab scrolls down.
+ * The page shows the theme the workspace picked: the state names it, the `theme` event of the stream
+ * changes it, and each theme joins the page as its own style sheet.
  * A chat that sent nothing carries a setup card: the provider, the model, and the system prompt
  * sources of its first message, one selector per selected source, and the card of the task it waits
  * for. The tab of a draft task opens a chat for it.
@@ -163,6 +165,8 @@ interface StateSnapshot {
   readonly jobs?: unknown;
   readonly name?: unknown;
   readonly prompts?: unknown;
+  /** The theme id of the workspace, resolved by the server against the theme files of the app. */
+  readonly theme?: unknown;
 }
 
 const STORAGE_KEY = 'nodewavenui-remote-token';
@@ -278,9 +282,89 @@ function updateEventsBadge(): void {
   }
 }
 
+/** The local storage key that keeps the theme the server named last, so the page paints in that theme before the state reads. */
+const THEME_STORAGE_KEY = 'nodewavenui-remote-theme';
+
+/** The style sheets of the themes the page asked for, keyed by theme id. A sheet joins the page once:
+ * the palette of a theme file scopes to its own `data-theme` value, so the sheets coexist. The static
+ * link of the page is the sheet of the default theme (`data-theme-sheet` in `index.html`). */
+const themeSheets = new Map<string, HTMLLinkElement>();
+
+/** The themes whose sheet sits in the page. */
+const loadedThemes = new Set<string>();
+
+/** The theme the server named last. The root keeps its theme while the sheet of that theme is on its way. */
+let themeId = '';
+
+const bootSheet = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][data-theme-sheet]');
+if (bootSheet?.dataset.themeSheet) {
+  themeSheets.set(bootSheet.dataset.themeSheet, bootSheet);
+  loadedThemes.add(bootSheet.dataset.themeSheet);
+}
+
+/**
+ * Applies the theme the server named. The server resolves the id against the theme files of the app,
+ * and the `themes/` route serves the file. The root takes the id once the sheet of the theme sits in
+ * the page, so a theme change shows no default palette between two themes. The id goes to the local
+ * storage, so the next load of the page paints in that theme before the state reads.
+ *
+ * @param id The theme id.
+ */
+function applyTheme(id: string): void {
+  themeId = id;
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, id);
+  } catch {
+    // A storage that refuses keeps the theme for the life of the page.
+  }
+  if (loadedThemes.has(id)) {
+    document.documentElement.dataset.theme = id;
+    return;
+  }
+  if (themeSheets.has(id)) {
+    return;
+  }
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = `themes/${encodeURIComponent(id)}.css`;
+  link.addEventListener('load', () => {
+    loadedThemes.add(id);
+    if (themeId === id) {
+      document.documentElement.dataset.theme = id;
+    }
+  });
+  // A sheet that failed to load leaves the map, so the next state frame of the stream asks for it again.
+  link.addEventListener('error', () => {
+    themeSheets.delete(id);
+  });
+  themeSheets.set(id, link);
+  document.head.append(link);
+}
+
+/** Reads the theme id out of one state snapshot or one `theme` event of the server. The id is a
+ * non-empty string, or the payload names none. */
+function readTheme(payload: unknown): string | null {
+  const theme = payload && typeof payload === 'object' ? (payload as { theme?: unknown }).theme : null;
+  return typeof theme === 'string' && theme ? theme : null;
+}
+
+/** Reads the theme the server named last. A missing record, or a storage that refuses, keeps the
+ * default theme of the page. */
+function readStoredTheme(): string {
+  try {
+    return localStorage.getItem(THEME_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 /** Applies one state snapshot to the rail and the open tabs. The first frame of the stream also
  * reads the chat list fresh: the stream returned, so the changes of the meantime ride in the read. */
 function applyState(next: StateSnapshot, refreshTheChats: boolean): void {
+  const theme = readTheme(next);
+  if (theme) {
+    applyTheme(theme);
+  }
   if (next.permission && typeof next.permission === 'object') {
     state.permission = next.permission as typeof state.permission;
   }
@@ -396,6 +480,14 @@ function dispatchFrame(frame: string): void {
   if (event === 'chat') {
     // One change of a chat the engine pushed: the mirror applies it, and the views render it.
     chatMirror.readAndReceive(payload);
+    return;
+  }
+  if (event === 'theme') {
+    // The workspace changed its theme: the open page follows.
+    const theme = readTheme(payload);
+    if (theme) {
+      applyTheme(theme);
+    }
     return;
   }
   if (event === 'permission') {
@@ -2365,6 +2457,12 @@ PermissionRequestElement.define();
 remoteSettingsButton?.addEventListener('click', toggleSettingsPanel);
 applyClientOptions(readClientOptions());
 renderSettingsPanel();
+
+// The theme the server named last paints the page before the state reads. The state confirms it, or names another theme.
+const storedTheme = readStoredTheme();
+if (storedTheme) {
+  applyTheme(storedTheme);
+}
 
 // The boot: the fragment token pairs at once, a stored bearer tries the stream.
 void (async () => {

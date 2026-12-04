@@ -2,22 +2,24 @@
 :root[data-theme='light-blue'] {
   color-scheme: light;
   accent-color: var(--accent);
-  --bg: #f3f7fc;
+  /* The page carries the color of the theme. The cards stay near white and the fields white, so the text zones read
+     black on white. */
+  --bg: #e5f0ff;
   --text: #1e293b;
-  --muted: #64748b;
-  --surface: #e5ecf5;
+  --muted: #58677c;
+  --surface: #f7faff;
   --field: #ffffff;
-  --border: #c2cede;
-  --accent: #2160c4;
+  --border: #7f95b5;
+  --accent: #1e57b3;
   --on-accent: #ffffff;
   --error: #8e1f1a;
   /* The strong accent fills what carries text, with contrast headroom over the plain accent. */
   --accent-strong: #1b4f9f;
   /* The categorical palette of the Graphs window: distinct dark hues that never reuse the semantic colors. */
-  --chart-1: #2160c4;
-  --chart-2: #1e8e5a;
-  --chart-3: #a16a0e;
-  --chart-4: #7a4fd0;
-  --chart-5: #0e7d94;
-  --chart-6: #c0447f;
+  --chart-1: #1e57b3;
+  --chart-2: #19774b;
+  --chart-3: #8e5e0c;
+  --chart-4: #784dcf;
+  --chart-5: #0d7287;
+  --chart-6: #b13c74;
 }

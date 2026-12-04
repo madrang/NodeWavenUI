@@ -77,6 +77,13 @@ input[type='file'] {
   width: auto;
 }
 
+/* The placeholder reads in the muted color of the palette. The fixed gray of the browser sits under
+   the contrast bar on the surfaces of the dark and the light themes. */
+::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 /* The auto focus ring carries a fixed blue that ignores accent-color, so the theme accent colors it.
    The width and offset are pinned too, so every platform draws the same ring. */
 :focus-visible {

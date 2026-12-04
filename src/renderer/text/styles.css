@@ -164,7 +164,8 @@
   font-style: italic;
 }
 
-/* The diff of one patch: the file heads, the hunk heads, and the colored lines. */
+/* The diff of one patch: the file heads, the hunk heads, and the colored lines. The chart green of
+   the theme marks an added line, the error red a removed one. */
 .review-diff {
   flex: 1;
   min-height: 0;
@@ -206,21 +207,22 @@
 }
 
 .review-add {
-  background: color-mix(in srgb, #3fb26a 16%, transparent);
+  background: color-mix(in srgb, var(--chart-2) 16%, transparent);
   color: var(--text);
 }
 
+/* The mark shades toward the text color, so it clears the tinted line of its own color. */
 .review-add .review-mark {
-  color: #3fb26a;
+  color: color-mix(in srgb, var(--chart-2) 80%, var(--text));
 }
 
 .review-remove {
-  background: color-mix(in srgb, #e05252 16%, transparent);
+  background: color-mix(in srgb, var(--error) 16%, transparent);
   color: var(--text);
 }
 
 .review-remove .review-mark {
-  color: #e05252;
+  color: var(--error);
 }
 
 .review-context {

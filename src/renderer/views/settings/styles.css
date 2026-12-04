@@ -31,9 +31,11 @@
   white-space: nowrap;
 }
 
+/* A path that does not exist reads in the warning color: the amber of the chart palette, unless the
+   theme sets a warning color of its own. */
 .known-path-missing {
   flex: none;
-  color: var(--warning, #d97706);
+  color: var(--warning, var(--chart-3));
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;

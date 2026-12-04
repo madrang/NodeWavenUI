@@ -444,8 +444,8 @@ select.task-board-status {
 }
 
 .task-board-button.primary {
-  color: #fff;
-  background: var(--accent);
+  color: var(--on-accent);
+  background: var(--accent-strong);
   border-color: transparent;
 }
 

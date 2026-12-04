@@ -3,7 +3,9 @@
  * The themes are CSS files, discovered at startup from two folders: the built-in `dist/renderer/themes`
  * folder and the user-owned `themes` folder in the app root. A file `my-color.css` carries the theme id
  * "my-color" and must set the palette variables under `:root[data-theme='my-color']` (see the built-in
- * files for the variable list). A user file named like a built-in overrides it. The workspace settings
+ * files for the variable list). Every text color of the built-in palettes reads at 4.5:1 or more on the
+ * page, the surface, the field, and the tints of its own color. The border reads at 2.5:1 on the page.
+ * A user file named like a built-in overrides it. The workspace settings
  * store holds the chosen theme id, and an absent or unknown id falls back to "dark-gray". No platform
  * API for system colors exists, so the app owns its palette. Every page calls `initializeTheme` before
  * it renders, because the discovery reads the filesystem over the bridge. The native UI of the app
@@ -11,6 +13,7 @@
  */
 
 import { readBridge } from '../shared/bridge.js';
+import { BUILT_IN_THEMES_FOLDER, DEFAULT_THEME_ID, USER_THEMES_FOLDER } from '../shared/themes.js';
 import { joinPath, listDirectoryNames, readTextFile } from './file-system.js';
 import { log } from './logger.js';
 import { readAppRootPath } from './node-context.js';
@@ -39,8 +42,8 @@ interface ThemeFolder {
 /** Every registered theme, in id order. `initializeTheme` fills it. */
 export const THEMES: ThemeDefinition[] = [];
 
-/** The theme the app uses when the settings store holds no theme or an unknown one. */
-export const DEFAULT_THEME_ID = 'dark-gray';
+/** The theme the app uses when the settings store holds no theme or an unknown one. The shared module holds it, because the worker core names the same default to the phone page. */
+export { DEFAULT_THEME_ID };
 
 /** The local storage key that mirrors the applied theme, so same-origin app pages follow the active theme. */
 export const THEME_MIRROR_KEY = 'app-theme';
@@ -138,8 +141,8 @@ export async function initializeTheme(): Promise<void> {
     return;
   }
   const folders: readonly ThemeFolder[] = [
-    { directory: joinPath(root, 'dist/renderer/themes'), warnOnFailure: true, fromUserFolder: false },
-    { directory: joinPath(root, 'themes'), warnOnFailure: false, fromUserFolder: true },
+    { directory: joinPath(root, BUILT_IN_THEMES_FOLDER), warnOnFailure: true, fromUserFolder: false },
+    { directory: joinPath(root, USER_THEMES_FOLDER), warnOnFailure: false, fromUserFolder: true },
   ];
   const byId = new Map<string, DiscoveredTheme>();
   for (const folder of folders) {

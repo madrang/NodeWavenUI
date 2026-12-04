@@ -4,7 +4,9 @@
  * from the tree, cap the file size, and answer 404 for a missing file or a folder. A read carries
  * the digest of the bytes of the file, and a write that carries another digest answers 409. The
  * state snapshot carries the jobs, the job routes reach the state providers, and the task update
- * route reads the edit through the guard of the contract.
+ * route reads the edit through the guard of the contract. The state snapshot carries the theme of
+ * the workspace, the `themes/` route serves a user theme file over the built-in file of its name,
+ * and a saved choice reaches the event stream as a `theme` event.
  */
 
 import { expect } from 'chai';
@@ -139,6 +141,35 @@ async function freePort(): Promise<number> {
     });
   });
   return port;
+}
+
+/** Reads the frames of one event stream of the server in order. The reader of the answer waits for
+ * the next frame of the named event, and a stream that ends first throws. */
+function eventReader(response: Response): (name: string) => Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    throw new Error('The event stream carries no body.');
+  }
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return async (name: string) => {
+    for (;;) {
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary < 0) {
+        const { done, value } = await reader.read();
+        if (done) {
+          throw new Error(`The event stream ended before the "${name}" event.`);
+        }
+        buffer += decoder.decode(value, { stream: true });
+        boundary = buffer.indexOf('\n\n');
+      }
+      const [event, data] = buffer.slice(0, boundary).split('\n');
+      buffer = buffer.slice(boundary + 2);
+      if (event === `event: ${name}`) {
+        return JSON.parse(data.slice('data: '.length));
+      }
+    }
+  };
 }
 
 describe('the remote control server', () => {
@@ -504,6 +535,58 @@ describe('the remote control server', () => {
     const response = await send('/api/state');
     expect(response.status).to.equal(200);
     expect(await response.json()).to.deep.include({ jobs: { jobs: [{ id: 'job-1', title: 'Cleanup' }] } });
+  });
+
+  it('names the theme of the workspace in the state snapshot, and serves the theme files on the themes route.', async () => {
+    // The app root of the spec holds no build, so the themes of the test are stubs in the two folders.
+    const builtIn = join(root, 'dist', 'renderer', 'themes');
+    const user = join(root, 'themes');
+    mkdirSync(builtIn, { recursive: true });
+    mkdirSync(user);
+    writeFileSync(join(builtIn, 'light-gray.css'), 'built-in light-gray');
+    writeFileSync(join(builtIn, 'dark-gray.css'), 'built-in dark-gray');
+    // A file of the user folder replaces the built-in file of its name, the way the registry of the
+    // pages resolves the two folders.
+    writeFileSync(join(user, 'dark-gray.css'), 'user dark-gray');
+    writeFileSync(join(user, 'sunset.css'), 'user sunset');
+    // No stored choice names the default theme.
+    expect((await (await send('/api/state')).json()).theme).to.equal('dark-gray');
+    for (const [id, text] of [
+      ['light-gray', 'built-in light-gray'],
+      ['sunset', 'user sunset'],
+      ['dark-gray', 'user dark-gray'],
+    ]) {
+      await settingsStore.saveThemePreference(id);
+      expect((await (await send('/api/state')).json()).theme, id).to.equal(id);
+      const sheet = await fetch(`${origin}/themes/${id}.css`);
+      expect(sheet.status, id).to.equal(200);
+      expect(sheet.headers.get('content-type'), id).to.include('text/css');
+      expect(await sheet.text(), id).to.equal(text);
+    }
+    // A stored id whose file sits in neither folder, or one that carries a separator, names the default.
+    for (const id of ['no-such-theme', '../src/main']) {
+      await settingsStore.saveThemePreference(id);
+      expect((await (await send('/api/state')).json()).theme, id).to.equal('dark-gray');
+    }
+  });
+
+  it('names the theme in the first frame of the event stream, and pushes a saved choice as a theme event.', async () => {
+    const builtIn = join(root, 'dist', 'renderer', 'themes');
+    mkdirSync(builtIn, { recursive: true });
+    writeFileSync(join(builtIn, 'light-gray.css'), 'built-in light-gray');
+    const controller = new AbortController();
+    try {
+      const response = await fetch(`${origin}/api/events`, { headers: { authorization: `Bearer ${token}` }, signal: controller.signal });
+      expect(response.status).to.equal(200);
+      const next = eventReader(response);
+      expect(await next('state')).to.deep.include({ theme: 'dark-gray' });
+      // The core pushes the theme when a surface saves the theme record.
+      await settingsStore.saveThemePreference('light-gray');
+      server.broadcastTheme();
+      expect(await next('theme')).to.deep.equal({ theme: 'light-gray' });
+    } finally {
+      controller.abort();
+    }
   });
 
   it('hands the job routes to the state providers.', async () => {

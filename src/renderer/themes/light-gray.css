@@ -1,23 +1,28 @@
-/* The "Light Gray" theme. */
+/* The "Light Gray" theme. A monochrome palette on a silver page: the accent is a graphite. Only the error color and
+   the chart colors keep a hue. */
 :root[data-theme='light-gray'] {
   color-scheme: light;
   accent-color: var(--accent);
-  --bg: #ffffff;
+  /* The page is the silver of the theme. The cards stay near white and the fields white, so the text zones read black
+     on white. */
+  --bg: #eef0f3;
   --text: #1b1d21;
-  --muted: #6a7280;
-  --surface: #eef0f3;
+  --muted: #606674;
+  --surface: #f9fafc;
   --field: #ffffff;
-  --border: #c8cdd5;
-  --accent: #2563eb;
+  --border: #8c94a3;
+  --accent: #3a404b;
   --on-accent: #ffffff;
-  --error: #b3261e;
-  /* The strong accent fills what carries text, with contrast headroom over the plain accent. */
-  --accent-strong: #1e51c4;
-  /* The categorical palette of the Graphs window: distinct dark hues that never reuse the semantic colors. */
-  --chart-1: #2563eb;
-  --chart-2: #1e8e5a;
-  --chart-3: #a16a0e;
-  --chart-4: #7a4fd0;
-  --chart-5: #0e7d94;
-  --chart-6: #c0447f;
+  --error: #ad251d;
+  /* The graphite accent marks and reads between the text and the muted color in lightness. The strong accent is the
+     darker graphite that fills what carries text, and the white text keeps the contrast. */
+  --accent-strong: #1e2229;
+  /* The categorical palette of the Graphs window: distinct dark hues that never reuse the semantic colors.
+     The first series takes the graphite accent. */
+  --chart-1: #3a404b;
+  --chart-2: #19774b;
+  --chart-3: #8e5e0c;
+  --chart-4: #784dcf;
+  --chart-5: #0d7287;
+  --chart-6: #b13c74;
 }

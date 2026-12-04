@@ -2,19 +2,20 @@
 :root[data-theme='dark-blue'] {
   color-scheme: dark;
   accent-color: var(--accent);
-  --bg: #151b26;
+  /* The page, the surface, and the field sit close to black and keep the hue of the theme. */
+  --bg: #080e1b;
   --text: #dfe5f0;
   --muted: #95a1b8;
-  --surface: #222b3a;
-  --field: #1a2230;
-  --border: #37435a;
-  --accent: #6b9df2;
+  --surface: #0f192b;
+  --field: #091223;
+  --border: #4a5b7a;
+  --accent: #71a1f2;
   --on-accent: #ffffff;
-  --error: #ff8585;
+  --error: #ff8686;
   /* The strong accent fills what carries text, where the plain accent misses the contrast bar. */
-  --accent-strong: #3f6fc8;
+  --accent-strong: #3766bf;
   /* The categorical palette of the Graphs window: distinct hues that never reuse the semantic colors. */
-  --chart-1: #6b9df2;
+  --chart-1: #71a1f2;
   --chart-2: #3dd68c;
   --chart-3: #e8b34b;
   --chart-4: #b58cff;
