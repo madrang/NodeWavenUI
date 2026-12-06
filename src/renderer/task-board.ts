@@ -8,6 +8,7 @@
 import { renderMarkdown } from './text/render.js';
 import { currentLanguage, translateMessage } from './locale/index.js';
 import { buildTaskAskCard } from './chat-cards/render.js';
+import { attachPickList } from './pick-list/pick-list.js';
 import {
   TASK_MIN_TOKEN_CAP,
   TASK_MIN_TURN_CAP,
@@ -177,24 +178,21 @@ export function jobLatestRecord(job: JobRecord, store: TaskStore): TaskRecord | 
   return last?.taskId ? store.get(last.taskId) : null;
 }
 
-/** The id of the pick list of the work folder fields, shared by the create form and the edit forms. */
-export const KNOWN_PATH_LIST_ID = 'task-known-paths';
-
-/** Fills the pick list of the work folder fields with the known paths: each one by its name, or by
- * its path without a name. A denied path stays out, because no task works there. */
-export function fillKnownPathList(list: HTMLDataListElement, rules: readonly PathRule[]): void {
-  list.replaceChildren();
-  for (const rule of rules) {
-    if (rule.mode === 'deny') {
-      continue;
-    }
-    const option = document.createElement('option');
-    option.value = rule.name || rule.path;
-    if (rule.name) {
-      option.label = rule.path;
-    }
-    list.append(option);
-  }
+/** Attaches the pick list of a work folder field: the known paths, each by its name, or by its
+ * path without a name, with the path as its second line. A denied path stays out, because no task
+ * works there. The list reads the paths on each open, so a changed setting shows at once. */
+export function attachWorkFolderPickList(input: HTMLInputElement, rules: () => readonly PathRule[]): void {
+  attachPickList(input, {
+    items: () =>
+      rules()
+        .filter((rule) => rule.mode !== 'deny')
+        .map((rule) => {
+          const value = rule.name || rule.path;
+          return rule.name ? { value, label: value, detail: rule.path } : { value, label: value };
+        }),
+    emptyText: translateMessage('tasks', 'workPathNoMatch'),
+    label: translateMessage('tasks', 'workPathListLabel'),
+  });
 }
 
 /** Reads the label of one work folder for a card: the name of the known path that names it, else
@@ -455,8 +453,9 @@ function boardSection(heading: string, ...content: HTMLElement[]): HTMLElement {
 /** Builds the edit form of one card over the saved draft, with Save and Cancel: the labeled fields
  * of the create form in one column, the short fields paired, the caps on one row. The inputs write
  * the draft on every change, so a re-render keeps the typed text. The status choice of the head
- * select applies with the same Save. */
-function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
+ * select applies with the same Save. The work folder field offers the known paths through the
+ * shared pick list. */
+function buildEditForm(task: TaskRecord, edit: BoardEditState, rules: () => readonly PathRule[]): HTMLElement {
   const form = document.createElement('form');
   form.className = 'task-board-edit';
   const draft = draftOf(task, edit);
@@ -493,9 +492,9 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState): HTMLElement {
   workPath.value = draft.workPath;
   workPath.placeholder = translateMessage('tasks', 'editWorkPathPlaceholder');
   workPath.title = translateMessage('tasks', 'workPathTitle');
-  workPath.setAttribute('list', KNOWN_PATH_LIST_ID);
   workPath.autocomplete = 'off';
   workPath.spellcheck = false;
+  attachWorkFolderPickList(workPath, rules);
   for (
     const [input, key] of [
       [title, 'title'],
@@ -665,7 +664,7 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
     card.append(line);
   }
   if (edit.editingId === task.id) {
-    card.append(buildEditForm(task, edit));
+    card.append(buildEditForm(task, edit, deps.knownPaths));
     return card;
   }
   if (task.description) {

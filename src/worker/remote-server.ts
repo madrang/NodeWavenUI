@@ -197,9 +197,15 @@ interface PasswordRecord {
  * `workspace`, or `known:` with the path of the rule. */
 interface FileRoot {
   readonly id: string;
+  /** The name of the row: the name of the rule, else the last folder of its path. */
   readonly name: string;
   readonly directory: boolean;
   readonly mode: PathRuleMode;
+  /** The path of the root: the path of its rule as it is stored, or the real path of the workspace. */
+  readonly path: string;
+  /** The name of the rule of the root as it is stored. Empty for the workspace and for a rule
+   * without a name. The work folder field of a task writes it, else the path. */
+  readonly ruleName: string;
 }
 
 /** Reads the LAN addresses the certificate lists, every non-internal IPv4 address of the host. */
@@ -575,6 +581,8 @@ export class RemoteServer {
     const shared =
       relative.startsWith('text/') ||
       relative.startsWith('chat-cards/') ||
+      // The pick list of the work folder fields of the task forms comes from the renderer build.
+      relative.startsWith('pick-list/') ||
       relative.startsWith('libs/') ||
       relative.startsWith('themes/') ||
       // The permission card of the chats and of the approval tab comes from the element of the app.
@@ -625,7 +633,14 @@ export class RemoteServer {
     const rules = await this.store.loadPathRules();
     const workspace = await realPath(this.workspacePath);
     const roots: FileRoot[] = [
-      { id: 'workspace', name: 'Workspace', directory: true, mode: pathAccessMode(rules, workspace, workspace) },
+      {
+        id: 'workspace',
+        name: 'Workspace',
+        directory: true,
+        mode: pathAccessMode(rules, workspace, workspace),
+        path: workspace,
+        ruleName: '',
+      },
     ];
     const workspaceKey = workspacePathSegments(workspace).join('/');
     const seen = new Set<string>([workspaceKey]);
@@ -644,6 +659,8 @@ export class RemoteServer {
         name,
         directory: info ? info.directory : true,
         mode: pathAccessMode(rules, real, workspace),
+        path: rule.path,
+        ruleName: rule.name.trim(),
       });
     }
     return roots;

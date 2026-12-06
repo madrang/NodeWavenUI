@@ -180,7 +180,9 @@ export class OpenAiInferenceProvider implements InferenceProvider {
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
       const suffix = detail.length > 0 ? ` ${detail}` : '';
-      throw new ProviderError(`Provider "${this.id}" answered HTTP ${response.status} from ${url}.${suffix}`);
+      throw new ProviderError(`Provider "${this.id}" answered HTTP ${response.status} from ${url}.${suffix}`, {
+        status: response.status,
+      });
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (!response.body || !contentType.includes('text/event-stream')) {
@@ -464,7 +466,7 @@ export class OpenAiInferenceProvider implements InferenceProvider {
         }
         // The body drains before the retry, so the connection returns to the pool.
         await response.text().catch(() => '');
-        throw new ProviderError(`Provider "${this.id}" answered HTTP ${response.status}.`);
+        throw new ProviderError(`Provider "${this.id}" answered HTTP ${response.status}.`, { status: response.status });
       },
       { attempts: RETRY_COUNT + 1, baseDelayMs: RETRY_BASE_DELAY, retryOn: (error) => error instanceof ProviderError },
     );

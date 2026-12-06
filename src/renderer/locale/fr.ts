@@ -109,6 +109,8 @@ export const FR: typeof EN = {
     createWorkPathPlaceholder: 'Dossier de travail : un chemin connu ou un chemin absolu (facultatif)',
     editWorkPathPlaceholder: 'Dossier de travail. Vide signifie le dossier de l’espace de travail.',
     workPathTitle: 'Le dossier dans lequel travaille la session de la tâche. Saisissez le nom ou le chemin d’un chemin connu, ou un chemin absolu. L’agent lit et exécute ses commandes là.',
+    workPathListLabel: 'Chemins connus',
+    workPathNoMatch: 'Aucun chemin connu ne correspond. Saisissez son nom ou son chemin, ou un chemin absolu.',
     categoryFilterTitle: 'Afficher une seule catégorie de tâches',
     categoryFilterAll: 'Toutes les catégories',
     createTemplateTitle: 'Un modèle remplit les champs de ce formulaire',

@@ -9,7 +9,8 @@
  * store holds the chosen theme id, and an absent or unknown id falls back to "dark-gray". No platform
  * API for system colors exists, so the app owns its palette. Every page calls `initializeTheme` before
  * it renders, because the discovery reads the filesystem over the bridge. The native UI of the app
- * takes the color scheme of the theme, because the suggestion popup of a datalist paints from it.
+ * takes the color scheme of the theme, because the popup of a select and the picker of a date field
+ * paint from it.
  */
 
 import { readBridge } from '../shared/bridge.js';
@@ -118,9 +119,10 @@ export function applyTheme(themeId: string): void {
 }
 
 /**
- * Hands the `color-scheme` the theme sets on the root to the native UI of the app. The suggestion
- * popup of a datalist is a native widget that paints with the colors of that scheme, so no page
- * style reaches it.
+ * Hands the `color-scheme` the theme sets on the root to the native UI of the app. The popup of a
+ * select and the picker of a date field are native widgets that paint with the colors of that
+ * scheme, so no page style reaches them. A field with candidates of its own takes the shared pick
+ * list (`src/renderer/pick-list/pick-list.ts`), which the palette styles.
  */
 function syncNativeColorScheme(): void {
   const scheme = getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'dark' : 'light';

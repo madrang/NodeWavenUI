@@ -37,7 +37,6 @@ import type { JobSchedule } from '../../shared/jobs.js';
 import {
   chatIdOfAgentSource,
   isChatAgentSource,
-  type PathRuleMode,
   type PrincipalKind,
 } from '../../shared/permissions.js';
 import {
@@ -50,7 +49,8 @@ import { languageOfPath } from '../text/highlight.js';
 import { createIcon, mountIcons, type IconName } from '../icons.js';
 import { appendCodeRuns, buildDiff, renderMarkdown } from '../text/render.js';
 import { PermissionRequestElement, type PermissionResolveDetail } from '../permission-request-element.js';
-import { PhoneRail, type RailSubject, scheduleLabel } from './rail.js';
+import type { PickListItem } from '../pick-list/pick-list.js';
+import { PhoneRail, type RailFileRoot, type RailSubject, scheduleLabel } from './rail.js';
 import { ChatMirror, type MirrorChange, type MirrorChat } from './chat-mirror.js';
 import {
   buildStatusChoice,
@@ -230,6 +230,22 @@ async function api(path: string, init?: RequestInit): Promise<unknown> {
   return response.json();
 }
 
+/** Lists the rows the work folder fields of the task forms offer: the known paths among the file
+ * roots of the page. A pick writes the name of the rule of a row, or its path without a name, the
+ * way the core resolves the folder. A denied path stays out, because no task works there. */
+async function listWorkFolders(): Promise<readonly PickListItem[]> {
+  const answer = (await api('/api/files/roots')) as { roots?: readonly RailFileRoot[] | null };
+  const items: PickListItem[] = [];
+  for (const root of answer.roots ?? []) {
+    if (!root.id.startsWith('known:') || root.mode === 'deny') {
+      continue;
+    }
+    const value = root.ruleName || root.path;
+    items.push({ value, label: root.name, detail: root.path });
+  }
+  return items;
+}
+
 /** The rail drawer of the page. Its rows open the tabs of the page, and its tree lists the workspace
  * folder over the file routes of the server. */
 const rail = new PhoneRail({
@@ -239,9 +255,7 @@ const rail = new PhoneRail({
   tasks: () => state.tasks.records,
   jobs: () => state.jobs.jobs,
   listRoots: async () => {
-    const answer = (await api('/api/files/roots')) as {
-      roots: readonly { id: string; name: string; directory: boolean; mode: PathRuleMode }[] | null;
-    };
+    const answer = (await api('/api/files/roots')) as { roots: readonly RailFileRoot[] | null };
     return answer.roots;
   },
   listFolder: async (path, root = 'workspace') => {
@@ -561,7 +575,8 @@ function setConnection(state: ConnectionState, message?: string): void {
 
 /** The client options of the remote page, stored in the local storage of the browser. */
 interface RemoteClientOptions {
-  /** True to wrap long lines in the file viewer. False shows one line as one row with a horizontal scroll. */
+  /** True to wrap long lines in the file viewer and in the command of a run card. False shows one
+   * line as one row with a horizontal scroll. */
   fileWrap: boolean;
 }
 
@@ -616,7 +631,7 @@ function renderSettingsPanel(): void {
     applyClientOptions({ fileWrap: toggle.checked });
   });
   const wrapLabel = document.createElement('span');
-  wrapLabel.textContent = 'Wrap lines in the file viewer';
+  wrapLabel.textContent = 'Wrap long lines';
   wrapRow.append(toggle, wrapLabel);
   panel.replaceChildren(status, wrapRow);
 }
@@ -1311,6 +1326,7 @@ function newTaskCard(tabId: string): HTMLElement {
   card.append(
     head,
     buildTaskCreateForm({
+      workFolders: listWorkFolders,
       create: async (input) => {
         const answer = (await api('/api/task/create', {
           method: 'POST',
@@ -1354,6 +1370,7 @@ function taskCard(task: TaskItem | undefined): HTMLElement {
     card.append(taskCardHead(task, buildStatusChoice(task, draft)));
     card.append(
       buildTaskEditForm(task, draft, {
+        workFolders: listWorkFolders,
         save: async (input) => {
           await api('/api/task/update', { method: 'POST', body: JSON.stringify({ id: task.id, input }) });
           closeTaskEdit(task.id);
@@ -2136,6 +2153,10 @@ function renderChatScroll(session: ChatSessionDto): void {
     appendTaskCard(scroll, task);
   }
   appendEntries(scroll, session);
+  // The permission bar stays the last element of the area, so the rebuild of the messages keeps it.
+  if (chatPermissionBar) {
+    scroll.append(chatPermissionBar);
+  }
   setScrollTop(scroll, pinned ? scroll.scrollHeight : top);
 }
 
@@ -2150,16 +2171,21 @@ function renderTurnControls(session: ChatSessionDto): void {
   }
 }
 
-/** Renders the pending permission asks above the composer of the open chat, the way the chat tab of
- * the workspace page does. The open chat shows the asks its own agent turn made, as the shared
- * permission cards. A bare source carries no owner, so it shows in any chat rather than nowhere.
- * The asks of the other chats and of the MCP host stay behind: the bar names them, so a waiting
- * ask is never invisible, and its button opens the events panel of the rail. */
+/** Renders the pending permission asks at the end of the message area of the open chat, above the
+ * composer, the way the chat tab of the workspace page does. The open chat shows the asks its own
+ * agent turn made, as the shared permission cards. A bare source carries no owner, so it shows in
+ * any chat rather than nowhere. The asks of the other chats and of the MCP host stay behind: the
+ * bar names them, so a waiting ask is never invisible, and its button opens the events panel of
+ * the rail. The area stays at its end while the user sat there, so the buttons of a card that
+ * joined show at once. */
 function renderPermissionBar(): void {
   const bar = chatPermissionBar;
   if (!bar) {
     return;
   }
+  // The pin reads before the bar changes: a card that joins moves the end of the area.
+  const scroll = chatScroll;
+  const pinned = scroll ? isPinnedToBottom(scroll) : false;
   const chat = activeChat;
   const asks = state.permission.pending;
   // A chat tab holds the requests its own turn made. Non-agent sources (for example the MCP host)
@@ -2209,6 +2235,9 @@ function renderPermissionBar(): void {
     bar.append(row);
   }
   bar.hidden = bar.childElementCount === 0;
+  if (scroll && pinned) {
+    setScrollTop(scroll, scroll.scrollHeight);
+  }
 }
 
 /** Renders one streamed piece the engine pushed for the open chat. The renders stay throttled, so
@@ -2250,9 +2279,9 @@ function renderStreamed(chat: ChatSessionDto, index: number, entry: CoreChatEntr
   }
 }
 
-/** Renders the open chat under the session drop-down: the message area, the permission bar, and
- * the composer. The composer stays mounted from here on: the changes of the chat re-render the
- * message area alone, so a typed message and its focus survive a streamed reply. */
+/** Renders the open chat under the session drop-down: the message area with the permission bar at
+ * its end, and the composer. The composer stays mounted from here on: the changes of the chat
+ * re-render the message area alone, so a typed message and its focus survive a streamed reply. */
 function renderActiveChat(view: HTMLElement, session: ChatSessionDto): void {
   // The open disclosures belong to one chat: another chat renders with every one closed.
   if (session.id !== disclosedChatId) {
@@ -2300,7 +2329,9 @@ function renderActiveChat(view: HTMLElement, session: ChatSessionDto): void {
     // The engine pushes the message and the reply as they land: the stream renders them.
     void api('/api/chat/send', { method: 'POST', body: JSON.stringify({ fileId: session.id, text, ...picks }) }).catch(showError);
   });
-  card.append(scroll, bar, form);
+  // The permission bar joins the message area at each render of the area (see `renderChatScroll`).
+  // A long card fills the area then, and a scroll up reads the messages before it.
+  card.append(scroll, form);
   view.append(card);
   chatScroll = scroll;
   chatPermissionBar = bar;

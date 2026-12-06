@@ -123,12 +123,18 @@ export function isInferenceProvider(value: unknown): value is InferenceProvider 
 
 /** Error every provider throws on failure. */
 export class ProviderError extends Error {
+  /** The HTTP status of the answer that failed the call. Absent for a network failure, an invalid
+   * body, or a backend that carries no status. */
+  readonly status: number | undefined;
+
   /**
    * @param message What failed, in a sentence a user can act on.
-   * @param options The optional standard cause of this error.
+   * @param options The optional standard cause of this error, and the HTTP status of the answer that
+   * failed the call.
    */
-  constructor(message: string, options?: { cause?: unknown }) {
+  constructor(message: string, options?: { cause?: unknown; status?: number }) {
     super(message, options);
     this.name = 'ProviderError';
+    this.status = options?.status;
   }
 }

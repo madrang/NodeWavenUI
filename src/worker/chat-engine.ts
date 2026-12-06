@@ -20,6 +20,7 @@ import { CHAT_AGENT_SOURCE, agentToolRule, chatAgentSource, chatIdOfAgentSource,
 import type { PathRule, PermissionRule } from '../shared/permissions.js';
 import type { McpCallResult, McpNativeTool } from '../shared/mcp-endpoints.js';
 import { presetOfAccount } from '../shared/provider-presets/index.js';
+import { usageHold, type ProviderHold } from '../shared/provider-usage.js';
 import { effectiveDefaultAccount, effectiveDefaultModel, modelDisplayName, modelVision } from '../shared/workspace.js';
 import type { ProviderAccount, ProviderRegistry } from '../shared/workspace.js';
 import {
@@ -47,6 +48,7 @@ import type {
   CoreConnectionMenu,
   CoreEvent,
   CorePendingPermission,
+  CoreProviderState,
   CoreSystemPromptSourceInfo,
 } from '../shared/core-api.js';
 import { joinSystemPromptTexts, resolveSystemPromptSources, type SystemPromptSource } from '../shared/system-prompts.js';
@@ -71,6 +73,7 @@ import type { PatchNotice, PatchStore } from './patch-store.js';
 import type { TaskStore } from './task-store.js';
 import type { TaskTemplateStore } from './task-templates.js';
 import type { EvidenceVerification, TaskToolDeps } from './task-tools.js';
+import type { ProviderHealth } from './provider-health.js';
 
 /** The gate the engine needs: the permission check of the tools, the rules the tool layer reads, and
  * the memory of the choices the chats remember. */
@@ -128,6 +131,9 @@ export interface ChatEngineDeps {
   readonly main: EngineMainCalls;
   /** Builds the inference provider of one account. The specs inject a fake. */
   readonly createProvider: new (config: OpenAiProviderConfig) => InferenceProvider;
+  /** The health of the provider accounts: the breaker that trips an account after a spike of
+   * failures, and the allowance its usage reports. */
+  readonly health: ProviderHealth;
   /** The wait before the first retry of a round that failed a task session. The engine default is
    * three seconds. The specs shorten it. */
   readonly taskRetryDelayMs?: number;
@@ -233,6 +239,12 @@ const TASK_RETRIES_DEFAULT = 2;
 /** The wait before the first retry of a failed round. Each further retry waits twice as long. */
 const TASK_RETRY_DELAY_MS = 3000;
 
+/** The times in a row a tripped provider returns the running record of a session to the queue. Past
+ * them, the recovery reads the account as any other: the record moves on to the next connection of
+ * its chain, or fails by its provider. With the cooldowns of the breaker, three holds ride out
+ * seven minutes of an outage. A round that came back starts the count over. */
+const TASK_HOLDS_MAX = 3;
+
 /** The recovery of a task session after its provider failed a round. */
 interface ProviderRecovery {
   /** The wait before the next turn starts. */
@@ -241,6 +253,9 @@ interface ProviderRecovery {
   readonly connection: TaskConnection | null;
   /** True when no retry and no connection remain: the task fails by its provider. */
   readonly exhausted: boolean;
+  /** True when a tripped account holds the record: it returns to the queue at once, and the turn
+   * that resumes it keeps the retries and the chain of the record. */
+  readonly held: boolean;
   /** The message of the failure, for the record. */
   readonly message: string;
 }
@@ -298,6 +313,9 @@ export class ChatEngine {
   /** The retries and the chain position of each running record whose provider failed a round. A
    * round that succeeds clears the entry. */
   private readonly taskRetries = new Map<string, RetryState>();
+  /** The holds in a row of each running record: the times a tripped provider returned it to the
+   * queue. A round that comes back clears the entry, and a settle ends it. */
+  private readonly taskHolds = new Map<string, number>();
   /** The chats whose tool calls run, innermost last. A tool call of a session can settle the task
    * of that session, and the settle listeners read the stack to tell that session from another. */
   private readonly toolCallChats: number[] = [];
@@ -699,6 +717,13 @@ export class ChatEngine {
     };
   }
 
+  /** Reads the health of every provider account of the registry: its breaker, the allowance its
+   * usage reports, and what holds a task on it. The list the provider cards read. */
+  async providerStates(): Promise<CoreProviderState[]> {
+    const registry = await this.deps.settings.loadProviderRegistry();
+    return this.deps.health.states(registry.accounts);
+  }
+
   /**
    * Dispatches one queued task onto its session. A new-session dispatch opens the chat; a session
    * dispatch hands the task to its bound chat when that chat sits idle. A busy chat and a blocked
@@ -738,6 +763,12 @@ export class ChatEngine {
       if (!(await this.hasTaskRoom())) {
         // The cap of the workspace is reached. The settle of a running record pumps the queue again.
         return 'The task stays queued: the workspace caps its parallel task sessions, and as many run now. One of them settles, and the queue pumps again.';
+      }
+      // A tripped account, or one that sits under its reserve, starts no task. The record waits in
+      // the queue, and a change of the health of the account pumps the queue again.
+      const hold = this.taskHold(task, await this.deps.settings.loadProviderRegistry());
+      if (hold) {
+        return `The task stays queued: ${hold}`;
       }
       let chat: EngineChat;
       let outcome: string;
@@ -921,11 +952,15 @@ export class ChatEngine {
   }
 
   /** Handles one record settle for the chats of the engine: the wall-clock timer of the record
-   * ends, a cancel from outside stops the turn of its session, and the origin chat that did not
-   * cause the settle hears the outcome. A block counts: its question reaches the origin chat. */
+   * ends, the retries of the record end with it, a cancel from outside stops the turn of its
+   * session, and the origin chat that did not cause the settle hears the outcome. A block counts:
+   * its question reaches the origin chat. */
   handleTaskSettle(task: TaskRecord): void {
     this.clearTaskTimeout(task.id);
     this.taskClockHolds.delete(task.id);
+    // A record that runs again, after a retry of the operator, starts its retries and its holds over.
+    this.taskRetries.delete(task.id);
+    this.taskHolds.delete(task.id);
     this.stopCancelledTask(task);
     this.deliverTaskSettle(task);
   }
@@ -1191,11 +1226,16 @@ export class ChatEngine {
       return;
     }
     const preset = presetOfAccount(connection.account);
-    const provider = new this.deps.createProvider({
-      baseUrl: connection.account.baseUrl,
-      apiKey: connection.account.apiKey,
-      ...(preset?.beforeRequest ? { beforeRequest: preset.beforeRequest } : {}),
-    });
+    // The breaker of the account sits before every call: a tripped account fails at once, and no
+    // turn spends a request on it before its cooldown passes.
+    const provider = this.deps.health.guard(
+      connection.account,
+      new this.deps.createProvider({
+        baseUrl: connection.account.baseUrl,
+        apiKey: connection.account.apiKey,
+        ...(preset?.beforeRequest ? { beforeRequest: preset.beforeRequest } : {}),
+      }),
+    );
     if (!chat.boundProviderId) {
       // The first send binds the chat to this provider and model, and locks the status bar.
       chat.boundProviderId = connection.account.id;
@@ -1274,7 +1314,9 @@ export class ChatEngine {
    * record come first, each on the same connection. Then the fallback chain moves the chat to its
    * next connection: the list of the record, or the other accounts of the registry with their
    * default models. The chain is built once and walked in order, and each of its connections takes
-   * the retries of the record. Null when the chat runs no task that still runs.
+   * the retries of the record. A tripped account holds the record at once, at most `TASK_HOLDS_MAX`
+   * times in a row (`providerHolds`): the queue waits for the cooldown, and the turn that resumes
+   * it picks the retries up. Null when the chat runs no task that still runs.
    */
   private planProviderRecovery(chat: EngineChat, registry: ProviderRegistry, message: string): ProviderRecovery | null {
     const task = chat.taskId ? this.deps.tasks.get(chat.taskId) : null;
@@ -1295,13 +1337,22 @@ export class ChatEngine {
               model: effectiveDefaultModel(registry, account) ?? account.models[0]?.id ?? '',
             })),
     };
-    if (state.attempts < (task.retries ?? TASK_RETRIES_DEFAULT)) {
+    // A tripped account holds the record at once while holds remain to it: every call before the
+    // cooldown passes fails the same way, so the queue waits for the cooldown in the place of the
+    // session. The record keeps this retry and its chain for the turn that resumes it, so the wait
+    // costs no slot and no time of the clock.
+    const held = this.providerHolds(chat, task);
+    // Past the last hold, the retries on the tripped account would fail the same way at once, so
+    // the recovery goes straight to the chain of the record.
+    const spent = !held && !!chat.boundProviderId && this.deps.health.holdOf(chat.boundProviderId) === 'tripped';
+    if (state.attempts < (task.retries ?? TASK_RETRIES_DEFAULT) && !spent) {
       state.attempts += 1;
       this.taskRetries.set(task.id, state);
       return {
-        delayMs: (this.deps.taskRetryDelayMs ?? TASK_RETRY_DELAY_MS) * 2 ** (state.attempts - 1),
+        delayMs: held ? 0 : (this.deps.taskRetryDelayMs ?? TASK_RETRY_DELAY_MS) * 2 ** (state.attempts - 1),
         connection: null,
         exhausted: false,
+        held,
         message,
       };
     }
@@ -1318,22 +1369,35 @@ export class ChatEngine {
       if (known) {
         state.attempts = 0;
         this.taskRetries.set(task.id, state);
-        return { delayMs: 0, connection: next, exhausted: false, message };
+        return { delayMs: 0, connection: next, exhausted: false, held: false, message };
       }
     }
     this.taskRetries.delete(task.id);
-    return { delayMs: 0, connection: null, exhausted: true, message };
+    return { delayMs: 0, connection: null, exhausted: true, held: false, message };
   }
 
   /** Runs the recovery of a task session after its provider failed a round: the wait, the move to
-   * the next connection, and the new turn. A record with no retry and no connection left fails by
-   * its provider. A record that settled while the engine waited recovers nothing. */
+   * the next connection, and the new turn. A record whose account is tripped while retries remain
+   * returns to the queue at once, and the pump resumes it when the account takes calls again. A
+   * record with no retry and no connection left fails by its provider, unless its account stays
+   * tripped and holds remain to the record: then it returns to the queue the same way. A record
+   * that settled while the engine waited recovers nothing. */
   private async recoverFromProviderError(chat: EngineChat, recovery: ProviderRecovery): Promise<void> {
     const task = chat.taskId ? this.deps.tasks.get(chat.taskId) : null;
     if (!task) {
       return;
     }
+    if (recovery.held) {
+      await this.holdTaskForProvider(chat, task, recovery.message);
+      return;
+    }
     if (recovery.exhausted) {
+      if (this.providerHolds(chat, task)) {
+        // The account stays tripped and no other connection can run the task: it waits in the
+        // queue for the account, the way a queued task waits, and does not fail by its provider.
+        await this.holdTaskForProvider(chat, task, recovery.message);
+        return;
+      }
       await this.deps.tasks.fail(
         task.id,
         `The provider failed, and no retry and no fallback remain: ${recovery.message}`,
@@ -1358,6 +1422,41 @@ export class ChatEngine {
       this.metaChanged(chat);
     }
     await this.runChatTurn(chat);
+  }
+
+  /** Returns the running task of one chat to the queue because its provider is tripped. The
+   * record keeps its session and its place in the queue, its wall clock ends, and the next dispatch
+   * starts a new running stretch. The session reads why, and the pump dispatches the record back
+   * into the chat when the account takes calls again. The retries of the record stay as the
+   * recovery left them: kept while retries remain, cleared when the chain ran out. The hold counts
+   * on the record (`TASK_HOLDS_MAX`). */
+  private async holdTaskForProvider(chat: EngineChat, task: TaskRecord, message: string): Promise<void> {
+    const held = await this.deps.tasks.hold(task.id);
+    if (!held) {
+      return;
+    }
+    this.clearTaskTimeout(task.id);
+    this.taskClockHolds.delete(task.id);
+    this.taskNudges.delete(task.id);
+    this.taskHolds.set(task.id, (this.taskHolds.get(task.id) ?? 0) + 1);
+    this.pushEntry(chat, {
+      role: 'notice',
+      content:
+        `The provider is tripped: ${message}\n` +
+        'The task returns to the queue and resumes in this session when the provider takes calls again. ' +
+        `The wait ends after ${TASK_HOLDS_MAX} holds in a row: the task then moves on to the next connection of its chain, ` +
+        'or fails by its provider.',
+    });
+    this.persistChat(chat);
+  }
+
+  /** True when a tripped provider still holds the running record of one chat: the account of the
+   * chat is tripped, and the record spent fewer holds in a row than `TASK_HOLDS_MAX`. */
+  private providerHolds(chat: EngineChat, task: TaskRecord): boolean {
+    if (!chat.boundProviderId || this.deps.health.holdOf(chat.boundProviderId) !== 'tripped') {
+      return false;
+    }
+    return (this.taskHolds.get(task.id) ?? 0) < TASK_HOLDS_MAX;
   }
 
   /** Lets one engine promise run on its own, so a failure outside a request reaches the log. */
@@ -1835,17 +1934,83 @@ export class ChatEngine {
     };
   }
 
+  /** The account a queued record starts on: the account its session chat is bound to, else the
+   * provider the origin chat ran, else the default account of the registry. Null when the registry
+   * holds none. */
+  private targetAccountOf(task: TaskRecord, registry: ProviderRegistry): ProviderAccount | null {
+    if (task.dispatchMode === 'session' && task.sessionFileId) {
+      const bound = this.chatByFileId(task.sessionFileId)?.boundProviderId;
+      const session = bound ? registry.accounts.find((account) => account.id === bound) : null;
+      if (session) {
+        return session;
+      }
+    }
+    const inherited = this.inheritedPicks(task)?.providerId;
+    const origin = inherited ? registry.accounts.find((account) => account.id === inherited) : null;
+    return origin ?? effectiveDefaultAccount(registry);
+  }
+
+  /** Why the task queue waits before it starts one record, or null when a task may start on the
+   * account the record would run. The health of the account answers: a tripped account, or a
+   * window under its reserve. */
+  private taskHold(task: TaskRecord, registry: ProviderRegistry): string | null {
+    const account = this.targetAccountOf(task, registry);
+    const hold = account ? this.deps.health.holdOf(account.id) : null;
+    return account && hold ? this.holdText(account, hold) : null;
+  }
+
+  /** The words that tell a surface, an agent, and a log why one record waits in the queue. */
+  private holdText(account: ProviderAccount, hold: ProviderHold): string {
+    if (hold === 'tripped') {
+      const view = this.deps.health.breakerView(account.id);
+      const at = view.retryAt ? new Date(view.retryAt).toLocaleTimeString() : 'a later moment';
+      return (
+        `The provider "${account.label}" is tripped: it failed ${view.failures} rounds in a row. ` +
+        `It lets calls through again at ${at}, and the queue pumps then.`
+      );
+    }
+    const reading = this.deps.health.readingOf(account.id);
+    if (!reading) {
+      return `The provider "${account.label}" sits under its reserve.`;
+    }
+    if (!reading.permitted) {
+      return `The provider "${account.label}" may not consume its API. Queued tasks wait until it may.`;
+    }
+    const window = usageHold({ windows: reading.windows, permitted: reading.permitted }, reading.reservePercent);
+    const resets = window?.resetsAt ? ` It resets at ${new Date(window.resetsAt).toLocaleString()}.` : '';
+    if (window?.limit) {
+      const share = Math.floor((window.remaining / window.limit) * 100);
+      return (
+        `The provider "${account.label}" sits under its reserve: its ${window.label} window holds ${window.remaining} of ` +
+        `${window.limit} credits (${share} %, under the ${reading.reservePercent} % reserve).${resets} The queue pumps when it recovers.`
+      );
+    }
+    if (typeof window?.remainingPercent === 'number') {
+      return (
+        `The provider "${account.label}" sits under its reserve: its ${window.label} window holds about ` +
+        `${window.remainingPercent} % of its allowance (under the ${reading.reservePercent} % reserve).` +
+        `${resets} The queue pumps when it recovers.`
+      );
+    }
+    return `The provider "${account.label}" sits under its reserve of ${reading.reservePercent} %.`;
+  }
+
   /** Opens sessions and hands idle chats their next ready queued task. Runs on every record change.
    * The queue order is the priority of the records, and the cap of the workspace on its parallel
-   * task sessions holds the rest until a running record settles. */
+   * task sessions holds the rest until a running record settles. A record whose account holds new
+   * tasks waits in place, and the next record of the queue goes on. */
   private async pumpQueuedTasks(): Promise<void> {
     const store = this.deps.tasks;
+    const registry = await this.deps.settings.loadProviderRegistry();
     for (const task of store.queued()) {
       if (this.taskDispatching.has(task.id) || !store.ready(task)) {
         continue;
       }
       if (!(await this.hasTaskRoom())) {
         return;
+      }
+      if (this.taskHold(task, registry)) {
+        continue;
       }
       if (task.dispatchMode === 'new-session' && !task.sessionFileId) {
         await this.dispatch(task.id, 'new-session', null);
@@ -1991,9 +2156,10 @@ export class ChatEngine {
         chat.outputTokens = (chat.outputTokens ?? 0) + result.usage.completionTokens;
         this.metaChanged(chat);
       }
-      // A round that came back clears the retries of the task.
+      // A round that came back clears the retries and the holds of the task.
       if (chat.taskId) {
         this.taskRetries.delete(chat.taskId);
+        this.taskHolds.delete(chat.taskId);
       }
       const charged = chat.taskId ?
         await this.deps.tasks.charge(

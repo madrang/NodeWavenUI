@@ -713,6 +713,31 @@ export class TaskStore {
   }
 
   /**
+   * Returns a running record to the queue because its provider stays tripped: the account lets no
+   * call through before the cooldown of its breaker, and no provider can run the record now. The
+   * record re-enters the session that ran it, the way a requeued answer does, so the session keeps
+   * its history and the pump dispatches the record there when the provider takes calls again. The
+   * record frees its place under the cap of the workspace, keeps its place in the queue, and the
+   * next dispatch starts a new running stretch, so the wait costs no time of the clock. The hold
+   * sits outside the transition table and takes a running record alone: a dispatch or a requeue
+   * that reads the table refuses one, and the two keep the session binding of the record whole.
+   *
+   * @param id The record id.
+   * @returns The record, or null when it is absent or not running.
+   */
+  async hold(id: string): Promise<TaskRecord | null> {
+    const record = this.records.get(id);
+    if (!record || record.status !== 'running') {
+      return null;
+    }
+    record.status = 'queued';
+    record.dispatchMode = 'session';
+    await this.write(record);
+    this.emit();
+    return record;
+  }
+
+  /**
    * Charges one provider round to the record its session runs: the tokens of the round and the
    * round itself join the spend of the task. A record in review still runs its session, so the
    * rounds after the completion signal count too. A settled record charges nothing.

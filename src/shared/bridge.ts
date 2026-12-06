@@ -50,8 +50,8 @@ export interface BridgeApp {
   platform(): Promise<string>;
   /** Opens the native directory picker. Null when the user cancels. */
   pickDirectory(title: string): Promise<string | null>;
-  /** Forces the color scheme of the native UI of the app, `dark` or `light`. The suggestion popup of
-   * a datalist is a native widget, and it paints with the colors of this scheme. */
+  /** Forces the color scheme of the native UI of the app, `dark` or `light`. The popup of a select
+   * is a native widget, and it paints with the colors of this scheme. */
   setColorScheme(scheme: 'dark' | 'light'): Promise<void>;
 }
 

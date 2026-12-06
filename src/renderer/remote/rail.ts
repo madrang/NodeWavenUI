@@ -77,12 +77,17 @@ export type RailSubject =
 
 /** One top-level root of the files tree: the workspace or a configured known path. The id is
  * `workspace`, or `known:` with the path of the rule, so it keeps its meaning while the rule lives.
- * The access mode is the level of the agent on the root, for the indicator of its row. */
+ * The access mode is the level of the agent on the root, for the indicator of its row. The path
+ * and the name of the rule come as the server stores them, for the work folder field of a task. */
 export interface RailFileRoot {
   readonly id: string;
   readonly name: string;
   readonly directory: boolean;
   readonly mode: PathRuleMode;
+  /** The path of the rule as it is stored, or the real path of the workspace. */
+  readonly path: string;
+  /** The name of the rule as it is stored. Empty for the workspace and for a rule without a name. */
+  readonly ruleName: string;
 }
 
 /** One entry of one folder of the files tree, as the file route lists it. */

@@ -108,6 +108,8 @@ export const EN = {
     createWorkPathPlaceholder: 'Work folder: a known path or an absolute path (optional)',
     editWorkPathPlaceholder: 'Work folder. Empty means the workspace folder.',
     workPathTitle: 'The folder the session of the task works in. Type the name or the path of a known path, or an absolute path. The agent reads and runs there.',
+    workPathListLabel: 'Known paths',
+    workPathNoMatch: 'No known path matches. Type its name or its path, or an absolute path.',
     categoryFilterTitle: 'Show one category of tasks',
     categoryFilterAll: 'All categories',
     createTemplateTitle: 'A template fills the fields of this form',

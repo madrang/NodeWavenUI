@@ -12,7 +12,7 @@ import { bindRecordForwarder, log } from './logger.js';
 import { JsonFileStorage } from '../storage/json-file.js';
 import { readEncryptionSuite, type EncryptionSuiteId } from '../storage/encryption.js';
 import type { StorageBackend } from '../storage/storage.js';
-import { WorkspaceSettingsStore, SHARED_STORAGES_KEY, THEME_KEY } from '../storage/settings-store.js';
+import { WorkspaceSettingsStore, PROVIDER_ACCOUNTS_KEY, SHARED_STORAGES_KEY, THEME_KEY } from '../storage/settings-store.js';
 import { StorageShareRegistry, type SharedStorageSetupSource } from '../storage/share-registry.js';
 import { OpenAiInferenceProvider } from '../providers/openai.js';
 import { setHarnessDocLoader } from '../shared/harness-docs.js';
@@ -25,6 +25,7 @@ import { JobStore } from './job-store.js';
 import { JobScheduler } from './job-scheduler.js';
 import { ChatSessionStore } from './chat-sessions.js';
 import { ChatEngine, type EngineMainCalls } from './chat-engine.js';
+import { ProviderHealth } from './provider-health.js';
 import { workerPromptFileLister, workerSystemPromptSources } from './system-prompts.js';
 import { migrateCoreWorkspaceData } from './workspace-migration.js';
 import { readTextFile } from './node-file-system.js';
@@ -74,6 +75,8 @@ import {
   type CoreJobState,
   type CorePatchState,
   type CorePermissionState,
+  type CoreProviderState,
+  type CoreProviderStates,
   type CoreTaskState,
   type MainToWorkerMessage,
   type WorkerStart,
@@ -124,6 +127,10 @@ let chatSessions: ChatSessionStore | null = null;
 
 /** The chat engine of the workspace. Null until the start message opened the storage. */
 let engine: ChatEngine | null = null;
+
+/** The health of the provider accounts: their breakers and the allowance their usage reports.
+ * Null until the start message opened the storage. */
+let providerHealth: ProviderHealth | null = null;
 
 /** The settings store and the storage sharing registry the engine reads. Null until the start message opened the storage. */
 let settingsStore: WorkspaceSettingsStore | null = null;
@@ -210,6 +217,23 @@ function emitJobState(): void {
   const state: CoreJobState = { jobs: jobs.list() };
   send({ kind: 'event', event: { channel: 'job.event', payload: state } });
   remote?.broadcast('jobs', state);
+}
+
+/** Sends the provider state to every surface: the breaker and the allowance of every account. */
+async function emitProviderState(): Promise<void> {
+  if (!engine) {
+    return;
+  }
+  let states: readonly CoreProviderState[];
+  try {
+    states = await engine.providerStates();
+  } catch (error) {
+    // The registry failed to read. The next change of a breaker or of a reading sends the state again.
+    log.worker.warning(`the provider state could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const state: CoreProviderStates = { states };
+  send({ kind: 'event', event: { channel: 'provider.event', payload: state } });
 }
 
 /** Sends one message to the main process. */
@@ -347,6 +371,15 @@ async function openStorage(start: WorkerStart): Promise<void> {
     () => gate?.listRules() ?? [],
   );
   await refreshStorageShares();
+  // The health of the provider accounts keeps the breaker and the usage reading of each one. A
+  // change reaches every surface, and it pumps the task queue, so the records an account held start
+  // as soon as it takes a task again.
+  const health = new ProviderHealth({ settings });
+  providerHealth = health;
+  health.subscribe(() => {
+    void emitProviderState();
+    engine?.pumpTasks();
+  });
   // The chat engine owns the chats: the restored sessions, the turns, and the task sessions. The
   // services that stayed in main answer its calls over the parent port.
   engine = new ChatEngine({
@@ -358,6 +391,7 @@ async function openStorage(start: WorkerStart): Promise<void> {
     chatSessions,
     settings: settingsStore,
     storageShares,
+    health,
     promptSources: workerSystemPromptSources(),
     listPromptFiles: workerPromptFileLister(start.directoryPath),
     main: mainCallsSurface,
@@ -372,6 +406,8 @@ async function openStorage(start: WorkerStart): Promise<void> {
     },
   });
   await engine.restore();
+  // The usage monitor reads the allowance of every account now, and again on its interval.
+  health.start();
   // Denials and returns leave for the agent of their chat. Every record change pumps the queue,
   // and a settle reaches the origin chat that did not cause it. A cancel from outside also stops
   // the turn of the session that ran the task.
@@ -557,6 +593,10 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
       // The phone page follows the theme of the workspace, so the saved choice reaches its open streams.
       if (request.key === THEME_KEY) {
         remote?.broadcastTheme();
+      }
+      // The usage monitor reads the accounts of the registry, so a saved registry reads at once.
+      if (request.key === PROVIDER_ACCOUNTS_KEY) {
+        void providerHealth?.refresh();
       }
       replyValue(id, null);
       return;
@@ -937,6 +977,14 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
       }
       await jobs.remove(call.id);
       replyValue(id, null);
+      return;
+    }
+    case 'provider.states': {
+      if (!engine) {
+        replyError(id, 'The worker core holds no chat engine.');
+        return;
+      }
+      replyValue(id, { states: await engine.providerStates() } satisfies CoreProviderStates);
       return;
     }
     case 'chat.sessions.load': {

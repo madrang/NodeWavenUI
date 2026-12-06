@@ -12,12 +12,11 @@ import { getWorkarea, type WorkareaView } from '../../workarea.js';
 import { localizeHTML, translateMessage } from '../../locale/index.js';
 import { adoptStyles, loadTemplate } from '../../ui/template.js';
 import {
+  attachWorkFolderPickList,
   buildBoardSections,
   fillCategoryFilter,
-  fillKnownPathList,
   fillPrioritySelect,
   fillTemplateSelect,
-  KNOWN_PATH_LIST_ID,
   readAskInput,
   readCapInput,
   readLines,
@@ -73,6 +72,8 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
   const [template] = await Promise.all([
     loadTemplate('views/task-board/template.html'),
     adoptStyles('views/task-board/styles.css'),
+    // The work folder fields of the forms offer the known paths through the shared pick list.
+    adoptStyles('pick-list/styles.css'),
   ]);
   localizeHTML(template.content);
   const content = document.createElement('div');
@@ -106,7 +107,7 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
     rerender();
   });
   const rerender = (): void => {
-    // The filter, the template list, and the known path list follow the store, and they keep the choice of the user.
+    // The filter and the template list follow the store, and they keep the choice of the user.
     fillCategoryFilter(categoryFilter, deps.store, edit.categoryFilter);
     refreshPickers();
     // An answer in progress keeps its field: the rebuild hands the focus back to it.
@@ -171,7 +172,6 @@ function wireCreateForm(content: HTMLElement, deps: TaskBoardDeps): () => void {
   const goals = content.querySelector<HTMLTextAreaElement>('.task-create-goals');
   const category = content.querySelector<HTMLInputElement>('.task-create-category');
   const workPath = content.querySelector<HTMLInputElement>('.task-create-workpath');
-  const knownPaths = content.querySelector<HTMLDataListElement>(`#${KNOWN_PATH_LIST_ID}`);
   const tokens = content.querySelector<HTMLInputElement>('.task-create-tokens');
   const turns = content.querySelector<HTMLInputElement>('.task-create-turns');
   const timeout = content.querySelector<HTMLInputElement>('.task-create-timeout');
@@ -187,7 +187,7 @@ function wireCreateForm(content: HTMLElement, deps: TaskBoardDeps): () => void {
   const createJob = content.querySelector<HTMLButtonElement>('.task-create-job');
   if (
     !form || !template || !templateRemove || !title || !description || !goal || !goals || !category ||
-    !workPath || !knownPaths || !tokens || !turns || !timeout || !asks || !priority ||
+    !workPath || !tokens || !turns || !timeout || !asks || !priority ||
     !scheduleKind || !scheduleDelay || !scheduleAt || !scheduleEvery || !scheduleUnit ||
     !scheduleTime || !scheduleDays || !createJob
   ) {
@@ -198,15 +198,14 @@ function wireCreateForm(content: HTMLElement, deps: TaskBoardDeps): () => void {
   tokens.min = String(TASK_MIN_TOKEN_CAP);
   turns.min = String(TASK_MIN_TURN_CAP);
   fillPrioritySelect(priority, TASK_PRIORITY_DEFAULT);
+  attachWorkFolderPickList(workPath, deps.knownPaths);
   const pickedTemplate = (): TaskTemplate | undefined =>
     deps.store.templates().find((candidate) => candidate.id === template.value);
-  /** Refills the template list and the known path list, and keeps the template the user picked
-   * while it exists. */
+  /** Refills the template list, and keeps the template the user picked while it exists. */
   const refreshPickers = (): void => {
     const selected = template.value;
     fillTemplateSelect(template, deps.store);
     template.value = [...template.options].some((option) => option.value === selected) ? selected : '';
-    fillKnownPathList(knownPaths, deps.knownPaths());
   };
   refreshPickers();
   template.addEventListener('change', () => {
@@ -348,7 +347,6 @@ function wireCreateForm(content: HTMLElement, deps: TaskBoardDeps): () => void {
         scheduleKind.reportValidity();
       });
   });
-  // Each render of the view refills the lists, so a saved or removed template and a changed known
-  // path show at once.
+  // Each render of the view refills the template list, so a saved or removed template shows at once.
   return refreshPickers;
 }

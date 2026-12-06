@@ -21,7 +21,8 @@ import {
 } from '../shared/workspace.js';
 
 const PROVIDER_SETTINGS_KEY = 'provider-settings';
-const PROVIDER_ACCOUNTS_KEY = 'provider-accounts';
+/** The key of the provider registry. The worker reads it to know the accounts whose usage it monitors. */
+export const PROVIDER_ACCOUNTS_KEY = 'provider-accounts';
 const PERMISSION_RULES_KEY = 'permission-rules';
 const MCP_HOST_TOKEN_KEY = 'mcp-host-token';
 const MCP_ENDPOINTS_KEY = 'mcp-endpoints';

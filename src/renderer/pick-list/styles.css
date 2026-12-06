@@ -1,0 +1,89 @@
+/* The pick list of one text field: a themed list of candidates under the field, in the place of the
+   native list of a datalist, which no palette of a page reaches. The panel takes the shape of the
+   context menu of the workspace page and sits at its level. The workspace window adopts the sheet
+   and the phone page links it. The script sets the position and the size of the panel. */
+
+.pick-list {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 90;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--shadow, 0 8px 24px rgb(0 0 0 / 25%));
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* The panel stays out of the page until its rows arrive. The display rule of the panel beats the
+   style of the user agent, so the attribute needs its own rule. */
+.pick-list[hidden] {
+  display: none;
+}
+
+/* One row: its name over its path. A line that does not fit ends in an ellipsis. */
+.pick-list-item {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pick-list-label {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pick-list-detail {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The pointer marks the row it rests on, in the tint of the accent. The muted color keeps its
+   contrast on the page, the surface, and the field, not on that tint, so both lines of a hovered
+   row take the text color. The marked row takes the fill of the primary controls, and both its
+   lines take the text color of that fill, so they keep the contrast of that pair. The smaller size
+   alone sets the path under the name. */
+.pick-list-item:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.pick-list-item:hover .pick-list-detail {
+  color: var(--text);
+}
+
+.pick-list-item[aria-selected='true'],
+.pick-list-item[aria-selected='true']:hover {
+  background: var(--accent-strong);
+}
+
+.pick-list-item[aria-selected='true'] .pick-list-label,
+.pick-list-item[aria-selected='true'] .pick-list-detail {
+  color: var(--on-accent);
+}
+
+/* The line of a list that shows no row. */
+.pick-list-empty {
+  padding: 6px 10px;
+  color: var(--muted);
+}

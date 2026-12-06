@@ -240,6 +240,46 @@
   gap: 8px;
 }
 
+/* The pills of the card head: the state of the breaker and the usage windows of the account. They sit
+   between the model count and the default pill, so they read while the card sits collapsed, and they
+   give way first when the head runs out of room. */
+.provider-card-pills {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.provider-pill {
+  padding: 2px 8px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* An account under its reserve, or one with no access, reads in the error tint. A tripped account reads in the error color. */
+.provider-pill.low {
+  color: color-mix(in srgb, var(--error) 75%, var(--text));
+  border-color: color-mix(in srgb, var(--error) 40%, var(--border));
+}
+
+.provider-pill.tripped {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 60%, var(--border));
+}
+
+/* The cycle settings of an account: one lane per field. */
+.provider-plan {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
 /* The add form: the same disclosure shape as a provider card, around the static form. */
 .provider-add {
   border: 1px solid var(--border);

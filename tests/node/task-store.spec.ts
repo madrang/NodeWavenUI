@@ -286,6 +286,34 @@ describe('the task store', () => {
     expect(await store.requeue(task.id)).to.equal(null);
   });
 
+  it('returns a running record to the queue for a provider that stays tripped, and keeps its session', async () => {
+    const task = (await store.create({ title: 'Sorting', description: '', goal: '', origin: 'user', originChatId: null, parentTaskId: null, blockedBy: [] }))!;
+    await store.dispatch(task.id, 'new-session', null);
+    await store.bindSession(task.id, 9, 'session-file-9');
+    // The hold is the one way back to the queue for a running record. A dispatch there would queue
+    // the record again and cut it from the session that runs it, so the two refuse a running record.
+    expect(taskCanTransition('running', 'queued')).to.equal(false);
+    expect(await store.dispatch(task.id, 'new-session', null)).to.equal(null);
+    expect(await store.dispatch(task.id, 'session', 'session-file-4')).to.equal(null);
+    expect(await store.requeue(task.id)).to.equal(null);
+    expect(store.get(task.id)).to.include({ status: 'running', sessionChatId: 9, dispatchMode: 'new-session' });
+    const dispatchedAt = store.get(task.id)?.dispatchedAt;
+    const held = await store.hold(task.id);
+    // The record waits in the queue for the session that ran it, so the pump dispatches it back there.
+    expect(held).to.include({ status: 'queued', dispatchMode: 'session', sessionFileId: 'session-file-9', sessionChatId: 9, endCause: null });
+    // The record keeps the stamp of its dispatch, so it keeps its place in the queue.
+    expect(held?.dispatchedAt).to.equal(dispatchedAt);
+    // A record outside the running state holds nothing, and a hold is no settle.
+    expect(await store.hold(task.id)).to.equal(null);
+    expect(settles).to.deep.equal([]);
+    // The pump takes the record back into its session, and the dispatch starts a new running stretch.
+    expect(await store.bindSession(task.id, 9, 'session-file-9')).to.include({ status: 'running', sessionFileId: 'session-file-9' });
+    expect(store.queued()).to.deep.equal([]);
+    const draft = (await store.create({ title: 'Still a draft', description: '', goal: '', origin: 'user', originChatId: null, parentTaskId: null, blockedBy: [] }))!;
+    expect(await store.hold(draft.id)).to.equal(null);
+    expect(store.get(draft.id)?.status).to.equal('draft');
+  });
+
   it('fails the queued children of a blocker that ends exhausted, timeout, or is set there by hand', async () => {
     const parent = (await store.create({ title: 'First half', description: '', goal: '', origin: 'user', originChatId: null, parentTaskId: null, blockedBy: [] }))!;
     const child = (await store.create({ title: 'Second half', description: '', goal: '', origin: 'agent', originChatId: 4, parentTaskId: parent.id, blockedBy: [parent.id] }))!;

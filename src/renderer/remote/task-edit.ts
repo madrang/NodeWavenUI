@@ -2,14 +2,17 @@
  * The edit form of one task record on the phone page: the form of the task board of the workspace
  * window (`buildEditForm` in `src/renderer/task-board.ts`) in one column for a narrow screen. The
  * form holds the title, the brief, the completion test, the checklist, the category, the work
- * folder, and the limits, with Save and Cancel. The inputs write the draft of the record on every
- * change, so a re-render of the tab keeps the typed text. The status badge of the card becomes a
+ * folder, and the limits, with Save and Cancel. The work folder field offers the known paths
+ * through the shared pick list, the way the board of the workspace window does. The inputs write
+ * the draft of the record on every change, so a re-render of the tab keeps the typed text. The
+ * status badge of the card becomes a
  * status select in the edit state, and the choice applies with the same Save. The Save builds the
  * input of the core `task.update` call, and the route of the remote server reads it with the guard
  * of the contract.
  */
 
 import type { CoreTaskCreateInput, CoreTaskUpdateInput } from '../../shared/core-api.js';
+import { attachPickList, type PickListItem } from '../pick-list/pick-list.js';
 import {
   TASK_MIN_TOKEN_CAP,
   TASK_MIN_TURN_CAP,
@@ -63,12 +66,28 @@ export interface TaskDraft {
   status: TaskStatus | null;
 }
 
+/** The rows the work folder field of a form offers: the known paths of the page. */
+interface TaskWorkFolders {
+  /** Lists the known paths a task can work in, each with the text a pick writes into the field. */
+  readonly workFolders: () => Promise<readonly PickListItem[]>;
+}
+
 /** What the form reports back to the page. */
-export interface TaskEditHooks {
+export interface TaskEditHooks extends TaskWorkFolders {
   /** Saves the input of the edit. A refusal throws with its reason, and the form shows it above the actions. */
   readonly save: (input: CoreTaskUpdateInput) => Promise<unknown>;
   /** Closes the form. */
   readonly cancel: () => void;
+}
+
+/** Attaches the pick list of one work folder field: the rows the page lists, with the two texts
+ * of the page. */
+function attachWorkFolderPickList(input: HTMLInputElement, hooks: TaskWorkFolders): void {
+  attachPickList(input, {
+    items: hooks.workFolders,
+    emptyText: 'No known path matches. Type its name or its path, or an absolute path.',
+    label: 'Known paths',
+  });
 }
 
 /** Reads one cap field: a whole number above zero, or null for an empty or invalid field. */
@@ -189,7 +208,7 @@ function numberInput(value: string, placeholder: string, min = 1): HTMLInputElem
 }
 
 /** What the create form reports back to the page. */
-export interface TaskCreateHooks {
+export interface TaskCreateHooks extends TaskWorkFolders {
   /** Creates the record. A refusal throws with its reason, and the form shows it above the actions. */
   readonly create: (input: CoreTaskCreateInput) => Promise<unknown>;
   /** Closes the form. */
@@ -235,6 +254,7 @@ export function buildTaskCreateForm(hooks: TaskCreateHooks): HTMLFormElement {
   workPath.title = 'The folder the session of the task works in. Type the name or the path of a known path, or an absolute path. The agent reads and runs there.';
   workPath.autocomplete = 'off';
   workPath.spellcheck = false;
+  attachWorkFolderPickList(workPath, hooks);
   const errorLine = document.createElement('p');
   errorLine.className = 'task-edit-error';
   errorLine.setAttribute('role', 'alert');
@@ -372,6 +392,7 @@ export function buildTaskEditForm(task: TaskEditRecord, draft: TaskDraft, hooks:
   workPath.title = 'The folder the session of the task works in. Type the name or the path of a known path, or an absolute path. The agent reads and runs there.';
   workPath.autocomplete = 'off';
   workPath.spellcheck = false;
+  attachWorkFolderPickList(workPath, hooks);
   for (
     const [input, key] of [
       [title, 'title'],

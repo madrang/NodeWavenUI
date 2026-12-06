@@ -17,11 +17,12 @@ import { ChatSessionStore } from '../../dist/worker/chat-sessions.js';
 import { PatchStore } from '../../dist/worker/patch-store.js';
 import { TaskStore } from '../../dist/worker/task-store.js';
 import { TaskTemplateStore } from '../../dist/worker/task-templates.js';
+import { ProviderHealth } from '../../dist/worker/provider-health.js';
 import { workerPromptFileLister } from '../../dist/worker/system-prompts.js';
 import { WorkspaceSettingsStore } from '../../dist/storage/settings-store.js';
 import type { StorageBackend } from '../../dist/storage/storage.js';
 import type { OpenAiProviderConfig } from '../../dist/providers/openai.js';
-import type { CompletionRequest, CompletionResult, InferenceProvider } from '../../dist/providers/provider.js';
+import { ProviderError, type CompletionRequest, type CompletionResult, type InferenceProvider } from '../../dist/providers/provider.js';
 import type { CoreChatEvent } from '../../dist/shared/core-api.js';
 import type { TaskRecord } from '../../dist/shared/tasks.js';
 
@@ -170,9 +171,12 @@ const ACCOUNT = {
   models: [{ id: 'test-model', vision: false }],
 };
 
-/** Yields to the event loop until one condition holds, or the budget runs out. */
-async function waitFor(condition: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 500 && !condition(); attempt += 1) {
+/** Yields to the event loop until one condition holds, or the time budget runs out. The budget reads
+ * on the wall clock and not on a count of turns: a turn of the engine waits on the thread pool, so
+ * it costs a few event-loop ticks on a free processor and many more under CPU contention. */
+async function waitFor(condition: () => boolean, budgetMs = 1500): Promise<void> {
+  const until = Date.now() + budgetMs;
+  while (!condition() && Date.now() < until) {
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -196,6 +200,8 @@ describe('the chat engine', () => {
   let root: string;
   let backend: MemoryBackend;
   let engine: ChatEngine;
+  /** The provider health of the engine of the spec. A spec reads the breaker of an account through it. */
+  let health: ProviderHealth;
   /** The session stores of the test. Their save chain drains before the folder goes. */
   let sessionStores: ChatSessionStore[];
 
@@ -210,6 +216,8 @@ describe('the chat engine', () => {
     await templates.load();
     const chatSessions = new ChatSessionStore(root, settings, false);
     sessionStores.push(chatSessions);
+    // The cooldown of a breaker reads short, so a tripped account takes calls again within a spec.
+    health = new ProviderHealth({ settings, breaker: { cooldownMs: 40, maxCooldownMs: 80 } });
     const deps: ChatEngineDeps = {
       workspacePath: root,
       gate,
@@ -222,6 +230,7 @@ describe('the chat engine', () => {
       promptSources: [],
       main,
       createProvider: FakeProvider,
+      health,
       emit: (event) => {
         events.push(event.payload as CoreChatEvent);
       },
@@ -266,6 +275,34 @@ describe('the chat engine', () => {
   async function settleTask(tasks: TaskStore, taskId: string, chatId: number): Promise<void> {
     await waitFor(() => tasks.get(taskId)?.status === 'review' && !engine.isRunning(chatId));
   }
+
+  /** Wires the provider health to the engine the way the worker core does: every change of a
+   * breaker or of a reading pumps the task queue. */
+  function followHealth(): void {
+    health.subscribe(() => {
+      engine.pumpTasks();
+    });
+  }
+
+  /** The notices of the engine that say a task returned to the queue for its tripped provider. */
+  function holdNotices(): string[] {
+    return engine
+      .list()
+      .flatMap((candidate) => candidate.entries)
+      .filter((entry) => entry.role === 'notice' && entry.content.includes('The task returns to the queue'))
+      .map((entry) => entry.content);
+  }
+
+  /** The fields of the task records the specs on holds create. */
+  const HELD_TASK = {
+    title: 'Sort the files',
+    description: 'Alphabetical order.',
+    goal: 'ls reads sorted',
+    origin: 'user' as const,
+    originChatId: null,
+    parentTaskId: null,
+    blockedBy: [] as string[],
+  };
 
   beforeEach(async () => {
     root = mkdtempSync(join(tmpdir(), 'nvengine-'));
@@ -1275,7 +1312,7 @@ describe('the chat engine', () => {
     expect(tasks.get(task.id)?.endCause).to.equal('provider');
   });
 
-  it('gives each connection of the chain the retries of the record', async () => {
+  it('gives each connection of the chain the retries of the record, then holds the task on a tripped account', async () => {
     const tasks = await taskStore();
     const task = (await tasks.create({
       title: 'Sort the files',
@@ -1294,9 +1331,11 @@ describe('the chat engine', () => {
       defaultProviderId: ACCOUNT.id,
       defaultModel: 'test-model',
     });
+    const requests: CompletionRequest[] = [];
     script = {
-      requests: [],
-      answer: async () => {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
         throw new Error('503 overloaded');
       },
     };
@@ -1304,9 +1343,18 @@ describe('the chat engine', () => {
     tasks.onSettle((record) => engine.handleTaskSettle(record));
     await tasks.dispatch(task.id, 'new-session', null);
     await engine.dispatch(task.id, 'new-session', null);
-    await waitForMs(() => tasks.get(task.id)?.status === 'failed');
     // The default count of two retries holds on the first connection and again on the next one.
-    expect(providerAccounts).to.deep.equal([
+    // The third failure of each account trips it, so the record ends on a tripped account with no
+    // retry and no connection left: it returns to the queue with its session kept, and does not fail.
+    // The record reads queued before its session learns it, so the spec waits for the notice.
+    const heldNotice = (): boolean =>
+      engine.list().some(
+        (candidate) => candidate.taskId === task.id &&
+          candidate.entries.some((entry) => entry.content.includes('The task returns to the queue and resumes in this session')),
+      );
+    await waitForMs(heldNotice);
+    expect(tasks.get(task.id)?.status).to.equal('queued');
+    expect(providerAccounts.slice(0, 6)).to.deep.equal([
       'https://provider.invalid/v1',
       'https://provider.invalid/v1',
       'https://provider.invalid/v1',
@@ -1314,7 +1362,547 @@ describe('the chat engine', () => {
       'https://other.invalid/v1',
       'https://other.invalid/v1',
     ]);
-    expect(tasks.get(task.id)?.endCause).to.equal('provider');
+    expect(tasks.get(task.id)).to.include({ endCause: null, dispatchMode: 'session' });
+    expect(heldNotice()).to.equal(true);
+    // The pump starts the held record on no account while the one it ended on stays tripped.
+    engine.pumpTasks();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 10);
+    });
+    expect(tasks.get(task.id)?.status).to.equal('queued');
+    expect(requests).to.have.lengthOf(6);
+    // The account takes calls again on probation, and the provider healed meanwhile. The pump
+    // dispatches the record back into the session the chain moved it to.
+    await waitForMs(() => health.breakerView('account-2').state !== 'open');
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        return requests.length === 7 ? completion(task.id) : text('done');
+      },
+    };
+    engine.pumpTasks();
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((candidate) => !candidate.running));
+    expect(engine.list().find((candidate) => candidate.taskId === task.id)).to.include({
+      boundProviderId: 'account-2',
+      boundModel: 'other-model',
+    });
+    expect(requests).to.have.lengthOf(8);
+  });
+
+  it('trips an account after three failed rounds in a row, and fails the next call at once', async () => {
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        throw new Error('503 overloaded');
+      },
+    };
+    for (let round = 0; round < 3; round += 1) {
+      await turn(`hello ${round}`);
+    }
+    expect(health.breakerView(ACCOUNT.id)).to.include({ state: 'open', failures: 3, trips: 1, lastError: '503 overloaded' });
+    // The fourth chat never reaches the provider: the breaker of the account refuses the round.
+    const chat = engine.get(await turn('hello 3'));
+    const errors = chat?.entries.filter((entry) => entry.role === 'error').map((entry) => entry.content) ?? [];
+    expect(errors).to.have.lengthOf(1);
+    expect(errors[0]).to.contain(`Provider "${ACCOUNT.label}" is tripped: it failed 3 rounds in a row.`);
+    expect(requests).to.have.lengthOf(3);
+  });
+
+  it('lets the calls through again after the cooldown, and closes the account on a round that comes back', async () => {
+    const requests: CompletionRequest[] = [];
+    let healthy = false;
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        if (!healthy) {
+          throw new Error('503 overloaded');
+        }
+        return text('the account answers again');
+      },
+    };
+    for (let round = 0; round < 3; round += 1) {
+      await turn(`hello ${round}`);
+    }
+    // The timer of the cooldown puts the breaker on probation.
+    await waitForMs(() => health.breakerView(ACCOUNT.id).state === 'half-open');
+    healthy = true;
+    const chat = engine.get(await turn('hello 3'));
+    expect(chat?.entries[1]?.content).to.equal('the account answers again');
+    expect(requests).to.have.lengthOf(4);
+    expect(health.breakerView(ACCOUNT.id)).to.include({ state: 'closed', failures: 0, trips: 0, retryAt: null });
+  });
+
+  it('counts a stopped call neither way', async () => {
+    script = abortable();
+    const chat = engine.create();
+    expect(await engine.send({ chatId: chat.id, text: 'hello', images: [] })).to.equal(true);
+    await waitFor(() => script.requests.length === 1);
+    engine.stop(chat.id);
+    await waitFor(() => !engine.isRunning(chat.id));
+    expect(health.breakerView(ACCOUNT.id)).to.deep.equal({ state: 'closed', failures: 0, trips: 0, retryAt: null, lastError: null });
+  });
+
+  it('holds the task session at once on its tripped account, and resumes its retries when the account takes calls again', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({
+      title: 'Sort the files',
+      description: 'Alphabetical order.',
+      goal: 'ls reads sorted',
+      origin: 'user',
+      originChatId: null,
+      parentTaskId: null,
+      blockedBy: [],
+      // The record keeps retries past the third failure that trips its account.
+      retries: 5,
+    }))!;
+    const requests: CompletionRequest[] = [];
+    const sentAt: number[] = [];
+    let retryAt = 0;
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        sentAt.push(Date.now());
+        if (requests.length <= 3) {
+          throw new Error('503 overloaded');
+        }
+        // The breaker on probation keeps the retry time of its cooldown. The round that came back
+        // closes it, so the time reads once, at the first round after the cooldown.
+        if (requests.length === 4) {
+          retryAt = health.breakerView(ACCOUNT.id).retryAt ?? 0;
+        }
+        return requests.length === 4 ? completion(task.id) : text('done');
+      },
+    };
+    // The backoff of a retry reads short. The wait for a tripped account sits in the queue.
+    engine = await open({ tasks, taskRetryDelayMs: 1 });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    // The third failed round of the session tripped its account. The record returned to the queue
+    // at once, in place of a wait inside the session, and its session reads why.
+    const heldNotice = (): boolean =>
+      engine.list().some(
+        (candidate) => candidate.taskId === task.id &&
+          candidate.entries.some((entry) => entry.content.includes('The task returns to the queue and resumes in this session')),
+      );
+    await waitForMs(heldNotice);
+    expect(tasks.get(task.id)?.status).to.equal('queued');
+    expect(requests).to.have.lengthOf(3);
+    // The record frees its slot: no turn of its session runs while the account stays tripped.
+    expect(engine.list().every((candidate) => !candidate.running)).to.equal(true);
+    // The account takes calls again on probation. The pump dispatches the record back into its
+    // session, and the retry that waited runs there.
+    await waitForMs(() => health.breakerView(ACCOUNT.id).state === 'half-open');
+    engine.pumpTasks();
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((candidate) => !candidate.running));
+    expect(requests).to.have.lengthOf(5);
+    expect(retryAt).to.be.greaterThan(0);
+    expect(sentAt[3] ?? 0).to.be.at.least(retryAt - 5);
+    expect((sentAt[3] ?? 0) - (sentAt[2] ?? 0)).to.be.at.least(30);
+    // Every round reached the provider, so the session shows the three failures and no refusal.
+    const chat = engine.list().find((candidate) => candidate.taskId === task.id);
+    const errors = chat?.entries.filter((entry) => entry.role === 'error').map((entry) => entry.content) ?? [];
+    expect(errors).to.deep.equal(['503 overloaded', '503 overloaded', '503 overloaded']);
+    expect(heldNotice()).to.equal(true);
+    // The record ran two rounds that came back, the completion and the closing text.
+    expect(tasks.get(task.id)).to.include({ status: 'review', endCause: null, turns: 2 });
+  });
+
+  it('keeps the retries of a held record, so its chain moves on once they run out', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({
+      title: 'Sort the files',
+      description: 'Alphabetical order.',
+      goal: 'ls reads sorted',
+      origin: 'user',
+      originChatId: null,
+      parentTaskId: null,
+      blockedBy: [],
+      // The record keeps three retries. Its third failure trips the account and spends the second
+      // retry, so the record holds the last one.
+      retries: 3,
+    }))!;
+    await new WorkspaceSettingsStore(backend).saveProviderRegistry({
+      accounts: [
+        ACCOUNT,
+        { id: 'account-2', label: 'Other account', baseUrl: 'https://other.invalid/v1', apiKey: 'other key', models: [{ id: 'other-model', vision: false }] },
+      ],
+      defaultProviderId: ACCOUNT.id,
+      defaultModel: 'test-model',
+    });
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        // The first account stays down. The second one completes the task.
+        if (providerAccounts[requests.length - 1] === ACCOUNT.baseUrl) {
+          throw new Error('503 overloaded');
+        }
+        return requests.length === 5 ? completion(task.id) : text('done');
+      },
+    };
+    engine = await open({ tasks, taskRetryDelayMs: 1 });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    await waitForMs(() =>
+      engine.list().some(
+        (candidate) => candidate.taskId === task.id &&
+          candidate.entries.some((entry) => entry.content.includes('The task returns to the queue and resumes in this session')),
+      ),
+    );
+    expect(requests).to.have.lengthOf(3);
+    // The account takes calls again on probation: the pump resumes the record, the held retry runs,
+    // and its failure spends the retries. The chain moves the record to the other account at once.
+    await waitForMs(() => health.breakerView(ACCOUNT.id).state === 'half-open');
+    engine.pumpTasks();
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((candidate) => !candidate.running));
+    expect(providerAccounts.slice(0, 5)).to.deep.equal([
+      'https://provider.invalid/v1',
+      'https://provider.invalid/v1',
+      'https://provider.invalid/v1',
+      'https://provider.invalid/v1',
+      'https://other.invalid/v1',
+    ]);
+    expect(requests).to.have.lengthOf(6);
+    expect(engine.list().find((candidate) => candidate.taskId === task.id)).to.include({
+      boundProviderId: 'account-2',
+      boundModel: 'other-model',
+    });
+  });
+
+  it('fails a task by its provider on the answers of a client that a retry cannot fix, and trips no account', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({
+      title: 'Sort the files',
+      description: 'Alphabetical order.',
+      goal: 'ls reads sorted',
+      origin: 'user',
+      originChatId: null,
+      parentTaskId: null,
+      blockedBy: [],
+    }))!;
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        throw new ProviderError(
+          `Provider "Spec account" answered HTTP 400 from ${ACCOUNT.baseUrl}/chat/completions. {"error":{"message":"model not found"}}`,
+          { status: 400 },
+        );
+      },
+    };
+    engine = await open({ tasks, taskRetryDelayMs: 1 });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    await waitForMs(() => tasks.get(task.id)?.status === 'failed');
+    // The record took its two retries. The same request fails the same way again, so the account
+    // never trips and no hold keeps the record alive: it fails by its provider.
+    expect(requests).to.have.lengthOf(3);
+    expect(tasks.get(task.id)).to.include({ status: 'failed', endCause: 'provider' });
+    expect(tasks.get(task.id)?.note).to.contain('The provider failed, and no retry and no fallback remain: Provider "Spec account" answered HTTP 400');
+    expect(health.breakerView(ACCOUNT.id)).to.deep.equal({ state: 'closed', failures: 0, trips: 0, retryAt: null, lastError: null });
+  });
+
+  it('trips no account on the answers of a client that a retry cannot fix', async () => {
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        throw new ProviderError('Provider "Spec account" answered HTTP 401.', { status: 401 });
+      },
+    };
+    for (let round = 0; round < 4; round += 1) {
+      await turn(`hello ${round}`);
+    }
+    // Every round reached the provider. A revoked key says nothing about the account, so the other
+    // chats of the account keep their calls.
+    expect(requests).to.have.lengthOf(4);
+    expect(health.breakerView(ACCOUNT.id)).to.deep.equal({ state: 'closed', failures: 0, trips: 0, retryAt: null, lastError: null });
+  });
+
+  it('starts no queued task on a tripped account while another account runs, and starts it when the account takes calls again', async () => {
+    const tasks = await taskStore();
+    const task = await createTask(tasks);
+    await new WorkspaceSettingsStore(backend).saveProviderRegistry({
+      accounts: [
+        ACCOUNT,
+        { id: 'account-2', label: 'Other account', baseUrl: 'https://other.invalid/v1', apiKey: 'other key', models: [{ id: 'other-model', vision: false }] },
+      ],
+      defaultProviderId: ACCOUNT.id,
+      defaultModel: 'test-model',
+    });
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        if (requests.length <= 3) {
+          throw new Error('503 overloaded');
+        }
+        return requests.length === 4 ? completion(task.id) : text('done');
+      },
+    };
+    // The engine runs on the store of the task. Three failed rounds of plain chats trip the
+    // default account.
+    engine = await open({ tasks });
+    for (let round = 0; round < 3; round += 1) {
+      await turn(`hello ${round}`);
+    }
+    expect(health.breakerView(ACCOUNT.id).state).to.equal('open');
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    // The record names the default account, which stays tripped. It waits in the queue, although
+    // the other account of the registry could run it: the picks of a task name where it runs.
+    const outcome = await engine.dispatch(task.id, 'new-session', null);
+    expect(outcome).to.contain('The task stays queued: The provider "Spec account" is tripped: it failed 3 rounds in a row.');
+    expect(tasks.get(task.id)?.status).to.equal('queued');
+    expect(requests).to.have.lengthOf(3);
+    // The pump holds the record too.
+    engine.pumpTasks();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 10);
+    });
+    expect(tasks.get(task.id)?.status).to.equal('queued');
+    expect(requests).to.have.lengthOf(3);
+    // The account takes calls again on probation. The pump starts the record on the same account.
+    await waitForMs(() => health.breakerView(ACCOUNT.id).state !== 'open');
+    engine.pumpTasks();
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((candidate) => !candidate.running));
+    expect(engine.list().find((candidate) => candidate.taskId === task.id)).to.include({
+      boundProviderId: ACCOUNT.id,
+      boundModel: 'test-model',
+    });
+    expect(requests).to.have.lengthOf(5);
+  });
+
+  it('starts no queued task on an account that sits under its reserve, and starts it when the window recovers', async () => {
+    const tasks = await taskStore();
+    const task = await createTask(tasks);
+    const settings = new WorkspaceSettingsStore(backend);
+    await settings.saveProviderRegistry({
+      accounts: [{ ...ACCOUNT, presetId: 'venice', baseUrl: 'https://api.venice.ai/api/v1', plan: { cycleDay: 3, allowance: 22_500 } }],
+      defaultProviderId: ACCOUNT.id,
+      defaultModel: 'test-model',
+    });
+    // The usage endpoint of Venice answers the bundled credits of the moment, in dollars.
+    let credits = 2000;
+    const sent: string[] = [];
+    const usage = new ProviderHealth({
+      settings,
+      breaker: { cooldownMs: 40, maxCooldownMs: 80 },
+      fetch: async (url, headers) => {
+        sent.push(`${headers.Authorization ?? ''} ${url}`);
+        const body = { data: { accessPermitted: true, balances: { BUNDLED_CREDITS: credits / 100 } } };
+        return { ok: true, status: 200, json: async () => body };
+      },
+    });
+    await usage.refresh();
+    script = scripted(completion(task.id), text('done'));
+    engine = await open({ tasks, health: usage });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    // 2,000 of 22,500 credits sits under the default reserve of ten percent.
+    const outcome = await engine.dispatch(task.id, 'new-session', null);
+    expect(outcome).to.contain(
+      'The task stays queued: The provider "Spec account" sits under its reserve: its month window holds 2000 of 22500 credits (8 %, under the 10 % reserve).',
+    );
+    expect(tasks.get(task.id)?.status).to.equal('queued');
+    expect(sent[0]).to.equal('Bearer key https://api.venice.ai/api/v1/api_keys/rate_limits');
+    // The cycle refills. The next read lifts the hold, and the pump starts the record.
+    credits = 9000;
+    await usage.refresh();
+    engine.pumpTasks();
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((candidate) => !candidate.running));
+    expect(engine.list().find((candidate) => candidate.taskId === task.id)).to.include({
+      boundProviderId: ACCOUNT.id,
+      boundModel: 'test-model',
+    });
+  });
+
+  it('starts no queued task on a window that reports a share under the reserve, and starts it when the share recovers', async () => {
+    const tasks = await taskStore();
+    const task = await createTask(tasks);
+    const settings = new WorkspaceSettingsStore(backend);
+    await settings.saveProviderRegistry({
+      accounts: [{ ...ACCOUNT, presetId: 'zai-coding', baseUrl: 'https://api.z.ai/api/coding/paas/v4' }],
+      defaultProviderId: ACCOUNT.id,
+      defaultModel: 'test-model',
+    });
+    // The quota endpoint of Z.AI reports the share in use of each token window and hides the cap.
+    let usedPercent = 93;
+    const usage = new ProviderHealth({
+      settings,
+      breaker: { cooldownMs: 40, maxCooldownMs: 80 },
+      fetch: async () => {
+        const body = {
+          data: { limits: [{ type: 'TOKENS_LIMIT', unit: 6, number: 1, percentage: usedPercent, nextResetTime: 1_800_000_000_000 }] },
+        };
+        return { ok: true, status: 200, json: async () => body };
+      },
+    });
+    await usage.refresh();
+    script = scripted(completion(task.id), text('done'));
+    engine = await open({ tasks, health: usage });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    await tasks.dispatch(task.id, 'new-session', null);
+    // Seven percent of the week sits under the default reserve of ten percent.
+    const outcome = await engine.dispatch(task.id, 'new-session', null);
+    expect(outcome).to.contain(
+      'The task stays queued: The provider "Spec account" sits under its reserve: its week window holds about 7 % of its ' +
+        'allowance (under the 10 % reserve).',
+    );
+    expect(tasks.get(task.id)?.status).to.equal('queued');
+    // The week resets. The next read lifts the hold, and the pump starts the record.
+    usedPercent = 3;
+    await usage.refresh();
+    engine.pumpTasks();
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((candidate) => !candidate.running));
+  });
+
+  it('resumes a held record on the pump of the health change alone, with no pump by hand', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({ ...HELD_TASK, retries: 5 }))!;
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        // The third round trips the account. The provider healed meanwhile, and the retry that waited comes back.
+        if (requests.length <= 3) {
+          throw new Error('503 overloaded');
+        }
+        return requests.length === 4 ? completion(task.id) : text('done');
+      },
+    };
+    engine = await open({ tasks, taskRetryDelayMs: 1 });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    followHealth();
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    await waitForMs(() => tasks.get(task.id)?.status === 'queued' && holdNotices().length === 1);
+    expect(requests).to.have.lengthOf(3);
+    // The cooldown timer puts the account on probation. That change pumps the queue, and the record
+    // resumes in its session and completes. Nothing in this spec pumps or dispatches.
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((candidate) => !candidate.running));
+    expect(requests).to.have.lengthOf(5);
+    expect(holdNotices()).to.have.lengthOf(1);
+  });
+
+  it('fails a task by its provider after three holds in a row on an account that stays tripped, although retries remain', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({ ...HELD_TASK, retries: 9 }))!;
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        throw new Error('503 overloaded');
+      },
+    };
+    engine = await open({ tasks, taskRetryDelayMs: 1 });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    followHealth();
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    await waitForMs(() => tasks.get(task.id)?.status === 'queued' && holdNotices().length === 1);
+    const chatId = engine.list().find((candidate) => candidate.taskId === task.id)?.id ?? 0;
+    await waitForMs(() => tasks.get(task.id)?.status === 'failed');
+    // The third round trips the account and holds the record. Each round on probation fails and trips
+    // it again, so the record holds twice more. The sixth failure finds no hold left, and the retries
+    // that remain buy nothing on the account: the record fails by its provider, with no fallback.
+    expect(holdNotices()).to.have.lengthOf(3);
+    expect(requests).to.have.lengthOf(6);
+    expect(tasks.get(task.id)).to.include({ status: 'failed', endCause: 'provider' });
+    expect(tasks.get(task.id)?.note).to.contain('The provider failed, and no retry and no fallback remain: 503 overloaded');
+    // Every round reached the provider. No retry spent itself on a refusal of the breaker.
+    const errors = engine.get(chatId)?.entries.filter((entry) => entry.role === 'error').map((entry) => entry.content) ?? [];
+    expect(errors).to.deep.equal(Array(6).fill('503 overloaded'));
+  });
+
+  it('moves a held task on to the next connection of its chain past its last hold, although retries remain', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({ ...HELD_TASK, retries: 9 }))!;
+    await new WorkspaceSettingsStore(backend).saveProviderRegistry({
+      accounts: [
+        ACCOUNT,
+        { id: 'account-2', label: 'Other account', baseUrl: 'https://other.invalid/v1', apiKey: 'other key', models: [{ id: 'other-model', vision: false }] },
+      ],
+      defaultProviderId: ACCOUNT.id,
+      defaultModel: 'test-model',
+    });
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        // The first account stays down. The second one completes the task.
+        if (providerAccounts[requests.length - 1] === ACCOUNT.baseUrl) {
+          throw new Error('503 overloaded');
+        }
+        return requests.length === 7 ? completion(task.id) : text('done');
+      },
+    };
+    engine = await open({ tasks, taskRetryDelayMs: 1 });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    followHealth();
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    await waitForMs(() => tasks.get(task.id)?.status === 'review' && engine.list().every((candidate) => !candidate.running));
+    // Three holds rode out three cooldowns of the first account. The sixth failure found no hold
+    // left, and the retries that remain bought nothing more there: the chain moved the record at once.
+    expect(holdNotices()).to.have.lengthOf(3);
+    expect(requests).to.have.lengthOf(8);
+    expect(providerAccounts.slice(0, 7)).to.deep.equal([
+      'https://provider.invalid/v1',
+      'https://provider.invalid/v1',
+      'https://provider.invalid/v1',
+      'https://provider.invalid/v1',
+      'https://provider.invalid/v1',
+      'https://provider.invalid/v1',
+      'https://other.invalid/v1',
+    ]);
+    expect(engine.list().find((candidate) => candidate.taskId === task.id)).to.include({
+      boundProviderId: 'account-2',
+      boundModel: 'other-model',
+    });
+  });
+
+  it('starts the holds of a record over on a round that came back', async () => {
+    const tasks = await taskStore();
+    const task = (await tasks.create({ ...HELD_TASK, retries: 9 }))!;
+    const requests: CompletionRequest[] = [];
+    script = {
+      requests,
+      answer: async (request) => {
+        requests.push(request);
+        // The fourth round comes back on probation. The provider fails again from the fifth round.
+        if (requests.length !== 4) {
+          throw new Error('503 overloaded');
+        }
+        return text('still working');
+      },
+    };
+    engine = await open({ tasks, taskRetryDelayMs: 1 });
+    tasks.onSettle((record) => engine.handleTaskSettle(record));
+    followHealth();
+    await tasks.dispatch(task.id, 'new-session', null);
+    await engine.dispatch(task.id, 'new-session', null);
+    await waitForMs(() => tasks.get(task.id)?.status === 'failed', 4000);
+    // The round that came back ended the row of holds. The next outage holds the record three times
+    // again, and the tenth failure ends it. Without the start-over, the ninth failure would.
+    expect(holdNotices()).to.have.lengthOf(4);
+    expect(requests).to.have.lengthOf(10);
+    expect(tasks.get(task.id)).to.include({ status: 'failed', endCause: 'provider' });
   });
 
   it('starts the queued tasks by priority under the cap of the workspace, and holds the rest', async () => {

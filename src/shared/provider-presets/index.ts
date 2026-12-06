@@ -1,10 +1,12 @@
 /**
- * The catalog of known provider endpoints: the base URL the add form prefills and the
- * `beforeRequest` hook that gives each endpoint the last word on the outgoing request body.
+ * The catalog of known provider endpoints: the base URL the add form prefills, the
+ * `beforeRequest` hook that gives each endpoint the last word on the outgoing request body, and
+ * the `usage` reader that reads the allowance of an account from its usage endpoint.
  * One file per provider sits beside this index, so adding a provider touches nothing else.
  * An account records a preset id; a custom account with no preset runs the plain OpenAI dialect.
  */
 
+import type { ProviderPlan, ProviderUsage } from '../provider-usage.js';
 import { ZAI_API_PRESET, ZAI_CODING_PRESET } from './zai.js';
 import { VENICE_PRESET } from './venice.js';
 
@@ -19,6 +21,21 @@ export interface ProviderPreset {
    * support in the provider core.
    */
   readonly beforeRequest?: (body: Record<string, unknown>) => void;
+  /** The usage endpoint of the preset, when it reports the allowance of an account. */
+  readonly usage?: ProviderUsageSource;
+}
+
+/** The usage endpoint of one preset: the allowance of an account and the windows of its cycle. */
+export interface ProviderUsageSource {
+  /** Builds the URL of the usage endpoint from the base URL of an account. Null when the base URL
+   * names no origin. */
+  readonly url: (baseUrl: string) => string | null;
+  /** Reads the parsed body of the answer. Null when the body carries no allowance. The cycle
+   * settings of the account name the facts the endpoint does not report. */
+  readonly read: (body: unknown, plan: ProviderPlan | undefined, now: number) => ProviderUsage | null;
+  /** True when the endpoint reports no cycle of its own: the cycle day and the allowance of the
+   * account name it, and the settings card offers an input for each. */
+  readonly needsCycle?: boolean;
 }
 
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [ZAI_CODING_PRESET, ZAI_API_PRESET, VENICE_PRESET];

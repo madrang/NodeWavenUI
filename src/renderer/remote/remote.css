@@ -1379,11 +1379,16 @@ body.rail-open #rail-scrim {
   margin: 0;
 }
 
-/* The permission bar of the open chat, above the composer: the pending asks of the chat as the
-   shared permission cards, the way the chat tab of the workspace page shows them. The bar leaves
-   while no ask waits. */
+/* The permission bar of the open chat: the pending asks of the chat as the shared permission
+   cards, the way the chat tab of the workspace page shows them. The bar is the last element of
+   the message area, closed on the composer. A long command makes a card as tall as it needs, and
+   the area scrolls from the buttons of the card up through the command to the messages before
+   it. The bar leaves while no ask waits. */
 .permission-requests {
   flex: none;
+  /* The bar spans the full width of the view whatever the padding of the area, and it sits at the
+     end of the area while the messages leave room. */
+  margin: auto calc(-1 * var(--inset)) calc(-1 * var(--inset));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1414,13 +1419,14 @@ permission-request {
 }
 
 /* The parsed command of a run card: one row per stage, the operator between stages, and the raw
-   command one muted line below. */
+   command one muted line below. The block pans sideways to what a row leaves out of it. */
 .permission-request-command {
   margin: 0 0 8px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: color-mix(in srgb, var(--surface) 55%, var(--bg));
+  overflow-x: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1449,6 +1455,29 @@ permission-request {
 
 .permission-command-redirect {
   color: var(--chart-6);
+}
+
+/* The command of a run card follows the wrap choice of the page, like the file viewer (see
+   `body.file-no-wrap`). With the wrap on, a stage wraps, and a long word breaks inside its row,
+   because the monospace font of a phone is wide. With the wrap off, a stage is one row, and the
+   block pans sideways to the rest of a long command. */
+.permission-command-stage > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+body.file-no-wrap .permission-command-stage {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+body.file-no-wrap .permission-command-stage > span {
+  overflow-wrap: normal;
+}
+
+body.file-no-wrap .permission-command-raw {
+  white-space: pre;
+  word-break: normal;
 }
 
 .permission-command-operator {

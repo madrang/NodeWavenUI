@@ -3,6 +3,9 @@
  * Keep this file free of platform dependencies, so that every module can import it.
  */
 
+import { isRecord } from './records.js';
+import type { ProviderPlan } from './provider-usage.js';
+
 /** The directory the user selected as the active workspace. */
 export interface WorkspaceDirectory {
   /** Directory basename, for example "NodeWavenUI". */
@@ -196,6 +199,9 @@ export interface ProviderAccount {
   readonly apiKey: string;
   /** The id of the known endpoint preset the account follows, when it follows one. */
   readonly presetId?: string;
+  /** The cycle settings of the account, when its endpoint reports an allowance: the reserve of the
+   * task queue, and the facts the endpoint leaves out. */
+  readonly plan?: ProviderPlan;
   /** The models the account offers. */
   readonly models: readonly ModelEntry[];
 }
@@ -257,6 +263,30 @@ function readModelEntry(value: unknown): ModelEntry | null {
 }
 
 /**
+ * Reads the cycle settings of one stored account. A field that carries a wrong type or sits out
+ * of its range drops out, so a damaged record never names a cycle day of zero or a negative allowance.
+ *
+ * @param value The value to read. It can have any type.
+ * @returns The settings, or null when none of them holds.
+ */
+export function readProviderPlan(value: unknown): ProviderPlan | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const plan: { cycleDay?: number; allowance?: number; reservePercent?: number } = {};
+  if (typeof value.cycleDay === 'number' && Number.isInteger(value.cycleDay) && value.cycleDay >= 1 && value.cycleDay <= 31) {
+    plan.cycleDay = value.cycleDay;
+  }
+  if (typeof value.allowance === 'number' && Number.isInteger(value.allowance) && value.allowance > 0) {
+    plan.allowance = value.allowance;
+  }
+  if (typeof value.reservePercent === 'number' && Number.isFinite(value.reservePercent) && value.reservePercent >= 0 && value.reservePercent <= 100) {
+    plan.reservePercent = value.reservePercent;
+  }
+  return Object.keys(plan).length > 0 ? plan : null;
+}
+
+/**
  * Checks that a value is a valid ProviderAccount.
  *
  * @param value The value to check. It can have any type.
@@ -274,6 +304,7 @@ function isProviderAccount(value: unknown): value is ProviderAccount {
     typeof candidate.baseUrl === 'string' &&
     typeof candidate.apiKey === 'string' &&
     (candidate.presetId === undefined || (typeof candidate.presetId === 'string' && candidate.presetId.length > 0)) &&
+    (candidate.plan === undefined || isRecord(candidate.plan)) &&
     Array.isArray(candidate.models) &&
     candidate.models.every((model) => readModelEntry(model) !== null)
   );
@@ -306,7 +337,8 @@ export function isProviderRegistry(value: unknown): value is ProviderRegistry {
 /**
  * Reads one stored provider registry and normalizes it.
  * The model list may hold the plain id strings from before the vision flag; they become
- * entries with the vision flag off. Use this where the registry loads from storage.
+ * entries with the vision flag off. The cycle settings of an account keep their valid fields alone.
+ * Use this where the registry loads from storage.
  *
  * @param value The value to read. It can have any type.
  * @returns The registry, or null when the value carries no valid registry.
@@ -316,10 +348,16 @@ export function readProviderRegistry(value: unknown): ProviderRegistry | null {
     return null;
   }
   return {
-    accounts: value.accounts.map((account) => ({
-      ...account,
-      models: account.models.map((model) => readModelEntry(model) ?? { id: String(model), vision: false }),
-    })),
+    accounts: value.accounts.map((account) => {
+      // The stored settings leave the record here: the reader hands back the valid fields alone.
+      const { plan: storedPlan, ...rest } = account;
+      const plan = readProviderPlan(storedPlan);
+      return {
+        ...rest,
+        models: account.models.map((model) => readModelEntry(model) ?? { id: String(model), vision: false }),
+        ...(plan ? { plan } : {}),
+      };
+    }),
     defaultProviderId: value.defaultProviderId,
     defaultModel: value.defaultModel,
   };

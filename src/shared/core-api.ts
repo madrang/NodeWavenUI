@@ -23,6 +23,8 @@ import {
   type JobScheduleInput,
 } from './jobs.js';
 import { readSystemPromptIds } from './system-prompts.js';
+import type { BreakerView } from './circuit-breaker.js';
+import type { ProviderHold, UsageWindow } from './provider-usage.js';
 
 /** One request a surface sends to the core. The id ties the reply to the request. */
 export interface CoreRequest {
@@ -121,6 +123,7 @@ export const CORE_REQUEST_CHANNELS = [
   'job.create',
   'job.setEnabled',
   'job.remove',
+  'provider.states',
 ] as const;
 
 /** One request channel of the contract. */
@@ -136,6 +139,7 @@ export const CORE_EVENT_CHANNELS = [
   'task.event',
   'task.settle',
   'job.event',
+  'provider.event',
 ] as const;
 
 /** One event channel of the contract. */
@@ -633,6 +637,38 @@ export interface CoreTaskState {
 /** The full job state of the core: every scheduled job, with the history of its fires. */
 export interface CoreJobState {
   readonly jobs: readonly JobRecord[];
+}
+
+/** One reading of the allowance of a provider account, the way its usage endpoint reported it. */
+export interface CoreUsageReading {
+  /** The windows of the usage cycle of the account, the shortest first. */
+  readonly windows: readonly UsageWindow[];
+  /** False when the account may not consume its API. */
+  readonly permitted: boolean;
+  /** The reserve of the account, in percent of each window. */
+  readonly reservePercent: number;
+  /** When the read landed, in epoch milliseconds. */
+  readonly readAt: number;
+  /** True when the read failed or sat too long ago. A stale reading renders, but holds no task. */
+  readonly stale: boolean;
+  /** The message of the last failed read. Null when the last read came back. */
+  readonly error: string | null;
+}
+
+/** The health of one provider account: its circuit breaker, the allowance its usage reports, and
+ * the reason the task queue waits on it. */
+export interface CoreProviderState {
+  readonly accountId: string;
+  readonly breaker: BreakerView;
+  /** The allowance of the account. Null when its endpoint reports none, or none was read yet. */
+  readonly usage: CoreUsageReading | null;
+  /** Why the task queue waits on the account. Null when a task may start there. */
+  readonly hold: ProviderHold | null;
+}
+
+/** The provider state of the core: the health of every account of the registry. */
+export interface CoreProviderStates {
+  readonly states: readonly CoreProviderState[];
 }
 
 /**

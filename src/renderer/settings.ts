@@ -11,11 +11,23 @@ import type { McpEndpoint, McpEndpoints } from '../shared/mcp-endpoints.js';
 import { endpointLabelCollisions, sanitizeEndpointLabel } from '../shared/mcp-endpoints.js';
 import { PATH_RULE_MODES, type PathRule, type PathRuleMode } from '../shared/permissions.js';
 import type { ModelEntry, ProviderAccount, ProviderRegistry } from '../shared/workspace.js';
-import { effectiveDefaultAccount, effectiveDefaultModel, emptyProviderRegistry, isAbsolutePath } from '../shared/workspace.js';
+import {
+  effectiveDefaultAccount,
+  effectiveDefaultModel,
+  emptyProviderRegistry,
+  isAbsolutePath,
+  readProviderPlan,
+} from '../shared/workspace.js';
 import { joinPath, statPath } from './file-system.js';
-import { PROVIDER_PRESETS } from '../shared/provider-presets/index.js';
+import { PROVIDER_PRESETS, presetOfAccount } from '../shared/provider-presets/index.js';
+import {
+  RESERVE_PERCENT_DEFAULT,
+  windowUnderReserve,
+  type ProviderPlan,
+  type UsageWindow,
+} from '../shared/provider-usage.js';
 import { readBridge, type NodeWavenBridge } from '../shared/bridge.js';
-import type { CoreAgentToolInfo } from '../shared/core-api.js';
+import type { CoreAgentToolInfo, CoreUsageReading } from '../shared/core-api.js';
 import { agentToolRule } from '../shared/permissions.js';
 import type { McpClientSurface } from './mcp-client-adapter.js';
 import type { McpHostHandle } from '../shared/window-tools.js';
@@ -35,6 +47,7 @@ import { FRAME_MODES, resolveFrameMode } from './frame-mode.js';
 import { currentLanguage, LANGUAGES, LANGUAGE_MIRROR_KEY, translateMessage } from './locale/index.js';
 import { log } from './logger.js';
 import type { PluginFolderController } from './plugin-folders.js';
+import { ProviderStates } from './provider-states.js';
 
 /** The settings label of each path rule mode. */
 const PATH_RULE_LABELS: Readonly<Record<PathRuleMode, string>> = {
@@ -55,6 +68,78 @@ function splitCommandLine(line: string): { readonly command: string; readonly ar
 
 /** The status-bar display name of one model: the id, plus the vision marker when the model sees images. */
 export { modelDisplayName } from '../shared/workspace.js';
+
+/** True for a whole number. The reader of the cycle settings narrows the number of one field with it. */
+function isWholeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value);
+}
+
+/** Reads one amount in its compact form, for the pill of a usage window. */
+function compactAmount(value: number): string {
+  return new Intl.NumberFormat(currentLanguage(), { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+}
+
+/** Reads one amount in full, for the tooltip of a usage window. */
+function fullAmount(value: number): string {
+  return new Intl.NumberFormat(currentLanguage()).format(value);
+}
+
+/** Reads the text of the pill of one usage window, for example `7.4K/12K · 5 h`, `68 % · week`, or
+ * `43.3K · balance`. */
+function windowPillText(window: UsageWindow): string {
+  if (window.limit) {
+    return `${compactAmount(window.remaining)}/${compactAmount(window.limit)} · ${window.label}`;
+  }
+  if (typeof window.remainingPercent === 'number') {
+    return `${window.remainingPercent} % · ${window.label}`;
+  }
+  return `${compactAmount(window.remaining)} · ${window.label}`;
+}
+
+/** Reads the tooltip of one usage window: the amounts in full or the share that remains, the reset,
+ * the reserve line when the window sits under it, the failure of the last read, and the stale line. */
+function windowToolTip(window: UsageWindow, reading: CoreUsageReading, low: boolean): string {
+  const name = window.label.slice(0, 1).toUpperCase() + window.label.slice(1);
+  const resets = window.resetsAt ? ` Resets at ${new Date(window.resetsAt).toLocaleString(currentLanguage())}.` : '';
+  let left: string;
+  if (window.limit) {
+    const share = Math.floor((window.remaining / window.limit) * 100);
+    left = `${fullAmount(window.remaining)} of ${fullAmount(window.limit)} credits left (${share} %).`;
+  } else if (typeof window.remainingPercent === 'number') {
+    left = `About ${window.remainingPercent} % of the allowance left. The provider reports no amounts.`;
+  } else {
+    left = `${fullAmount(window.remaining)} credits left.`;
+  }
+  const lines = [`${name}: ${left}${resets}`];
+  if (low && reading.permitted) {
+    lines.push(`Under the reserve of ${reading.reservePercent} %. Queued tasks wait.`);
+  }
+  // A failed read keeps the numbers of the read before it, so the tooltip names the failure.
+  if (reading.error) {
+    lines.push(`The last read failed: ${reading.error} The numbers are from the read before it.`);
+  }
+  if (reading.stale) {
+    lines.push('The reading is stale: it holds no task.');
+  }
+  return lines.join('\n');
+}
+
+/** The cycle settings of one account as its card holds them: the inputs, and the reader that turns
+ * them into settings or into the refusal of a field that holds no valid value. */
+interface PlanFields {
+  readonly element: HTMLElement;
+  read(): { readonly plan: ProviderPlan | null; readonly error: string | null };
+}
+
+/** One pill of the head of a provider card. The tone `low` marks an account under its reserve or
+ * without access, and `tripped` a tripped account. */
+function buildProviderPill(text: string, title: string, tone: '' | 'low' | 'tripped'): HTMLElement {
+  const pill = document.createElement('span');
+  pill.className = tone ? `provider-pill ${tone}` : 'provider-pill';
+  pill.textContent = text;
+  pill.title = title;
+  return pill;
+}
 
 /** The services and callbacks the settings view works with. The chat reacts to registry changes,
  * and the agent tool listing reads the tool list of the chat engine. */
@@ -88,6 +173,8 @@ export class SettingsView {
   private taskAskLimit: number | null = null;
   /** The default reasoning effort of the chats. Null means the endpoint default. */
   private thinkingDefault: ThinkingLevel | null = null;
+  /** The health of the provider accounts as the core reports it: the breaker and the allowance of each. */
+  private readonly providerStates = new ProviderStates();
 
   private readonly providerList = requireElement<HTMLElement>('#provider-list');
   private readonly providerAdd = requireElement<HTMLDetailsElement>('#provider-add');
@@ -1357,6 +1444,15 @@ export class SettingsView {
   /** Renders the provider cards. The add form is a collapsed disclosure below the list. */
   private initializeProviderSection(): void {
     this.renderProviders();
+    // The pills of the cards read the health of their account, and follow every change of it.
+    this.providerStates.subscribe(() => this.updateProviderPills());
+    void this.providerStates
+      .load()
+      .then(() => this.updateProviderPills())
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log.settings.warning(`the provider state could not be read: ${message}`);
+      });
     this.providerAddForm.addEventListener('submit', (event) => {
       event.preventDefault();
       this.addProviderFromForm();
@@ -1530,7 +1626,13 @@ export class SettingsView {
       }
       this.makeDefaultProvider(account.id);
     });
-    head.append(titleInput, meta, defaultButton);
+    // The pills of the head read the allowance of the account and the state of its breaker, so they
+    // show while the card sits collapsed. A change of the state refills them in place.
+    const pills = document.createElement('span');
+    pills.className = 'provider-card-pills';
+    pills.dataset.accountId = account.id;
+    this.fillProviderPills(pills, account);
+    head.append(titleInput, meta, pills, defaultButton);
 
     const body = document.createElement('div');
     body.className = 'provider-card-body';
@@ -1550,6 +1652,8 @@ export class SettingsView {
     keyInput.type = 'password';
     keyInput.value = account.apiKey;
     keyField.append(keyInput);
+    // An account whose endpoint reports an allowance carries its cycle settings.
+    const planFields = presetOfAccount(account)?.usage ? this.buildPlanFields(account) : null;
 
     const models = document.createElement('div');
     models.className = 'provider-models';
@@ -1600,7 +1704,8 @@ export class SettingsView {
     saveButton.textContent = 'Save';
     saveButton.disabled = true;
     saveButton.addEventListener('click', () => {
-      this.saveAccount(account.id, titleInput.value.trim() || 'Provider', urlInput.value.trim(), keyInput.value);
+      const cycle = planFields?.read() ?? null;
+      this.saveAccount(account.id, titleInput.value.trim() || 'Provider', urlInput.value.trim(), keyInput.value, cycle);
     });
     const removeButton = document.createElement('button');
     removeButton.type = 'button';
@@ -1613,7 +1718,10 @@ export class SettingsView {
 
     /** The save action enables while an edited value differs from the stored account. */
     const updateSaveState = (): void => {
+      const planChanged =
+        planFields ? JSON.stringify(planFields.read().plan) !== JSON.stringify(readProviderPlan(account.plan)) : false;
       const dirty =
+        planChanged ||
         (titleInput.value.trim() || 'Provider') !== account.label ||
         urlInput.value.trim() !== account.baseUrl ||
         keyInput.value !== account.apiKey;
@@ -1623,10 +1731,156 @@ export class SettingsView {
     for (const field of [titleInput, urlInput, keyInput]) {
       field.addEventListener('input', updateSaveState);
     }
+    if (planFields) {
+      for (const input of planFields.element.querySelectorAll('input')) {
+        input.addEventListener('input', updateSaveState);
+      }
+    }
 
-    body.append(urlField, keyField, models, addModelRow, actions);
+    body.append(urlField, keyField, ...(planFields ? [planFields.element] : []), models, addModelRow, actions);
     card.append(head, body);
     return card;
+  }
+
+  /** Refills the pills of every card from the provider state of its account. The cards stay as they
+   * are, so the edits of their fields survive a change of the state. */
+  private updateProviderPills(): void {
+    for (const holder of this.providerList.querySelectorAll<HTMLElement>('.provider-card-pills')) {
+      const account = holder.dataset.accountId ? this.accountById(holder.dataset.accountId) : null;
+      if (account) {
+        this.fillProviderPills(holder, account);
+      }
+    }
+  }
+
+  /** Fills the pills of one card head: the state of the breaker of the account, then one pill per
+   * usage window. An account that reports an allowance and holds no reading yet shows a waiting pill. */
+  private fillProviderPills(holder: HTMLElement, account: ProviderAccount): void {
+    const state = this.providerStates.get(account.id);
+    const statePills: HTMLElement[] = [];
+    const pills: HTMLElement[] = [];
+    const breaker = state?.breaker;
+    if (breaker?.state === 'open') {
+      const at = breaker.retryAt ? new Date(breaker.retryAt).toLocaleTimeString(currentLanguage()) : 'a later moment';
+      const last = breaker.lastError ? ` Its last error: ${breaker.lastError}.` : '';
+      statePills.push(
+        buildProviderPill(
+          `Tripped · ${at}`,
+          `The provider is tripped: it failed ${breaker.failures} rounds in a row.${last} It lets calls through again at ${at}. Queued tasks wait.`,
+          'tripped',
+        ),
+      );
+    } else if (breaker?.state === 'half-open') {
+      statePills.push(
+        buildProviderPill(
+          'Recovering',
+          'The provider takes calls again on probation. The next round that comes back closes its breaker.',
+          '',
+        ),
+      );
+    }
+    const usage = state?.usage;
+    if (usage) {
+      // An account that may not consume its API reads low, whatever its windows hold. A stale
+      // reading holds no task, so it reads low nowhere.
+      const live = !usage.stale;
+      const noAccess = !usage.permitted;
+      if (noAccess) {
+        pills.push(
+          buildProviderPill(
+            'No access',
+            live ? 'The account may not consume its API. Queued tasks wait.' : 'The account may not consume its API.',
+            live ? 'low' : '',
+          ),
+        );
+      }
+      for (const window of usage.windows) {
+        const low = live && (noAccess || windowUnderReserve(window, usage.reservePercent));
+        pills.push(buildProviderPill(windowPillText(window), windowToolTip(window, usage, low), low ? 'low' : ''));
+      }
+      if (usage.error && usage.windows.length === 0) {
+        pills.push(buildProviderPill('Usage unavailable', `The allowance could not be read: ${usage.error}`, ''));
+      }
+    } else if (presetOfAccount(account)?.usage) {
+      pills.push(buildProviderPill('Usage …', 'The allowance of the account was not read yet.', ''));
+    }
+    holder.replaceChildren(...statePills, ...pills);
+  }
+
+  /** Builds the cycle settings of one account whose endpoint reports an allowance: the task reserve,
+   * and the cycle day with the allowance of a cycle the endpoint leaves out. */
+  private buildPlanFields(account: ProviderAccount): PlanFields {
+    const row = document.createElement('div');
+    row.className = 'provider-plan';
+    /** One number input of the row, under its label. The value it starts from is absent for an empty field. */
+    const numberField = (label: string, value: number | undefined, attributes: Record<string, string>) => {
+      const field = document.createElement('label');
+      field.className = 'provider-field';
+      field.append(label);
+      const input = document.createElement('input');
+      input.type = 'number';
+      for (const [name, content] of Object.entries(attributes)) {
+        input.setAttribute(name, content);
+      }
+      input.value = typeof value === 'number' ? String(value) : '';
+      field.append(input);
+      row.append(field);
+      return input;
+    };
+    const reserve = numberField('Task reserve (%)', account.plan?.reservePercent, {
+      min: '0',
+      max: '100',
+      step: '5',
+      placeholder: String(RESERVE_PERCENT_DEFAULT),
+    });
+    let cycleDay: HTMLInputElement | null = null;
+    let allowance: HTMLInputElement | null = null;
+    if (presetOfAccount(account)?.usage?.needsCycle) {
+      cycleDay = numberField('Cycle day (1 to 31)', account.plan?.cycleDay, { min: '1', max: '31', placeholder: '3' });
+      allowance = numberField('Monthly allowance (credits)', account.plan?.allowance, { min: '1', placeholder: '22500' });
+    }
+    return {
+      element: row,
+      read: () => {
+        // A field that holds text and no valid value refuses the save, and the status line names it.
+        const fields: {
+          readonly name: string;
+          readonly input: HTMLInputElement | null;
+          readonly refusal: string;
+          readonly holds: (value: number) => boolean;
+        }[] = [
+          {
+            name: 'reservePercent',
+            input: reserve,
+            refusal: 'The task reserve must be a whole number of percent from 0 to 100.',
+            holds: (value) => value >= 0 && value <= 100,
+          },
+          {
+            name: 'cycleDay',
+            input: cycleDay,
+            refusal: 'The cycle day must be a whole number from 1 to 31.',
+            holds: (value) => value >= 1 && value <= 31,
+          },
+          {
+            name: 'allowance',
+            input: allowance,
+            refusal: 'The monthly allowance must be a whole number of credits.',
+            holds: (value) => value > 0,
+          },
+        ];
+        const values: Record<string, number | null> = {};
+        for (const field of fields) {
+          const text = field.input?.value.trim() ?? '';
+          const value = Number(text);
+          if (text && (!isWholeNumber(value) || !field.holds(value))) {
+            return { plan: null, error: field.refusal };
+          }
+          values[field.name] = text ? value : null;
+        }
+        // An empty field stores nothing, so the default of the workspace applies to it.
+        return { plan: readProviderPlan(values), error: null };
+      },
+    };
   }
 
   private buildModelRow(account: ProviderAccount, model: ModelEntry, isDefault: boolean): HTMLElement {
@@ -1690,12 +1944,32 @@ export class SettingsView {
     );
   }
 
-  private saveAccount(id: string, label: string, baseUrl: string, apiKey: string): void {
+  /** Stores the edited account. The cycle settings ride along: a field the user cleared leaves the
+   * record with the save, and a field that holds no valid value refuses the save. */
+  private saveAccount(
+    id: string,
+    label: string,
+    baseUrl: string,
+    apiKey: string,
+    cycle: { readonly plan: ProviderPlan | null; readonly error: string | null } | null,
+  ): void {
     if (baseUrl.length === 0) {
       this.showProviderStatus('The endpoint base URL is required.', true);
       return;
     }
-    this.withAccount(id, (account) => ({ ...account, label, baseUrl, apiKey }), 'Saved.');
+    if (cycle?.error) {
+      this.showProviderStatus(cycle.error, true);
+      return;
+    }
+    const plan = cycle?.plan ?? null;
+    this.withAccount(
+      id,
+      (account) => {
+        const { plan: _storedPlan, ...rest } = account;
+        return { ...rest, label, baseUrl, apiKey, ...(plan ? { plan } : {}) };
+      },
+      'Saved.',
+    );
   }
 
   private addModel(id: string, model: string, vision: boolean): void {

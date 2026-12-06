@@ -289,12 +289,15 @@ export interface TaskRecord {
 /**
  * The allowed status transitions of one task record. A dispatch moves draft to queued, a session
  * takes a queued task to running, a question of the session moves it to blocked, the answer moves
- * it back to running, or to the queue when the workspace has no slot for it at once, the agent word moves running to review or failed, the budget and the wall clock
- * end a running task as exhausted or timeout, and the user review settles it: done, or back to
- * running on a return. A blocker that fails, or ends by a limit, takes its queued children to
- * failed, and one that cancels takes them to cancelled. The settled states answer no transition:
- * the user edit overrides the status by hand, and the agent reopen of one settled record sits
- * outside this table.
+ * it back to running, or to the queue when the workspace has no slot for it at once, the agent
+ * word moves running to review or failed, the budget and the wall clock end a running task as
+ * exhausted or timeout, and the user review settles it: done, or back to running on a return. A
+ * blocker that fails, or ends by a limit, takes its queued children to failed, and one that
+ * cancels takes them to cancelled. The settled states answer no transition: the user edit
+ * overrides the status by hand, and the agent reopen of one settled record sits outside this
+ * table. So does the hold of the store: a tripped provider returns a running record to the queue
+ * with its session kept. The hold alone takes a running record back. A dispatch reads this table
+ * to refuse one, because a dispatch of a running record would cut it from its session.
  */
 const TASK_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
   draft: ['queued', 'cancelled'],

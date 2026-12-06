@@ -11,7 +11,7 @@
 
 import { expect } from 'chai';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -163,7 +163,8 @@ function eventReader(response: Response): (name: string) => Promise<unknown> {
         buffer += decoder.decode(value, { stream: true });
         boundary = buffer.indexOf('\n\n');
       }
-      const [event, data] = buffer.slice(0, boundary).split('\n');
+      // A frame that lacks a line reads it as empty, so the check below turns it away.
+      const [event = '', data = ''] = buffer.slice(0, boundary).split('\n');
       buffer = buffer.slice(boundary + 2);
       if (event === `event: ${name}`) {
         return JSON.parse(data.slice('data: '.length));
@@ -361,11 +362,26 @@ describe('the remote control server', () => {
     expect(rootsResponse.status).to.equal(200);
     // Every root carries the access mode of the agent on it: the rule of the root, or the ask of a path without a rule.
     // The id of a known path is `known:` with the path of its rule.
+    // Every root carries its path and the name of its rule as they are stored, for the work folder field of a task.
     expect(await rootsResponse.json()).to.deep.equal({
       roots: [
-        { id: 'workspace', name: 'Workspace', directory: true, mode: 'allow' },
-        { id: `known:${outside}`, name: 'External', directory: true, mode: 'allow' },
-        { id: 'known:src', name: 'src', directory: true, mode: 'ask-write' },
+        {
+          id: 'workspace',
+          name: 'Workspace',
+          directory: true,
+          mode: 'allow',
+          path: realpathSync(root),
+          ruleName: '',
+        },
+        {
+          id: `known:${outside}`,
+          name: 'External',
+          directory: true,
+          mode: 'allow',
+          path: outside,
+          ruleName: 'External',
+        },
+        { id: 'known:src', name: 'src', directory: true, mode: 'ask-write', path: 'src', ruleName: '' },
       ],
     });
     const external = `root=${encodeURIComponent(`known:${outside}`)}`;
@@ -404,6 +420,8 @@ describe('the remote control server', () => {
       name: 'Renamed',
       directory: true,
       mode: 'deny',
+      path: outside,
+      ruleName: 'Renamed',
     });
     await settingsStore.savePathRules([{ path: 'src', name: '', mode: 'allow' }]);
     // A tab that names a removed rule reaches no other folder: its id resolves to nothing.
@@ -435,14 +453,21 @@ describe('the remote control server', () => {
     expect(roots.map((entry) => entry.mode)).to.deep.equal(['ask', 'deny']);
   });
 
-  it('serves the icon module and its sheet of the renderer build to the page, and no other file of that build.', async () => {
-    // The app root of the spec holds no build, so the assets of the test are three stubs.
+  it('serves the icon module, its sheet, and the pick list of the renderer build to the page, and no other file of that build.', async () => {
+    // The app root of the spec holds no build, so the assets of the test are stubs.
     const renderer = join(root, 'dist', 'renderer');
     mkdirSync(join(renderer, 'remote'), { recursive: true });
-    for (const file of ['icons.js', 'icons.css', 'main.html']) {
+    // The pick list of the work folder fields joins the page from its own folder of the build.
+    mkdirSync(join(renderer, 'pick-list'), { recursive: true });
+    for (const file of ['icons.js', 'icons.css', 'main.html', 'pick-list/pick-list.js', 'pick-list/styles.css']) {
       writeFileSync(join(renderer, file), 'stub');
     }
-    for (const [file, type] of [['icons.js', 'text/javascript'], ['icons.css', 'text/css']]) {
+    for (const [file, type] of [
+      ['icons.js', 'text/javascript'],
+      ['icons.css', 'text/css'],
+      ['pick-list/pick-list.js', 'text/javascript'],
+      ['pick-list/styles.css', 'text/css'],
+    ]) {
       const response = await fetch(`${origin}/${file}`);
       expect(response.status, file).to.equal(200);
       expect(response.headers.get('content-type'), file).to.include(type);
@@ -555,7 +580,7 @@ describe('the remote control server', () => {
       ['light-gray', 'built-in light-gray'],
       ['sunset', 'user sunset'],
       ['dark-gray', 'user dark-gray'],
-    ]) {
+    ] as const) {
       await settingsStore.saveThemePreference(id);
       expect((await (await send('/api/state')).json()).theme, id).to.equal(id);
       const sheet = await fetch(`${origin}/themes/${id}.css`);

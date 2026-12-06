@@ -517,6 +517,13 @@ permission-request {
   color: var(--chart-6);
 }
 
+/* A path or a token of a command that runs past its row breaks inside the row, so no stage leaves
+   the card of a narrow chat column. */
+.permission-command-stage > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .permission-command-operator {
   color: var(--accent);
   font-family: ui-monospace, 'JetBrains Mono', monospace;
