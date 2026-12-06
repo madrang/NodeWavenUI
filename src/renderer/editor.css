@@ -108,3 +108,9 @@ body {
   color: var(--muted);
   pointer-events: none;
 }
+
+/* The display rules above beat the user-agent [hidden] style, so the attribute needs its own
+   important rule. The editor page links no base.css, so the rule lives here. */
+[hidden] {
+  display: none !important;
+}
