@@ -1,93 +1,95 @@
-<form class="task-board-create">
-  <div class="task-create-template-row">
-    <h2 class="task-create-heading">${tasks.createHeading}</h2>
-    <select class="task-create-template" title="${tasks.createTemplateTitle}"></select>
-    <button type="button" class="task-board-button task-template-remove">${tasks.templateRemove}</button>
-  </div>
-  <div class="task-board-form-grid">
-    <div class="task-board-form-column">
-      <label class="task-board-field">
-        <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelTitle}</span><span class="task-board-field-hint">${tasks.fieldHintTitle}</span></span>
-        <input class="task-create-title" type="text" placeholder="${tasks.createTitlePlaceholder}" required>
-      </label>
-      <label class="task-board-field task-board-field-brief">
-        <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelBrief}</span></span>
-        <textarea class="task-create-brief" placeholder="${tasks.createBriefPlaceholder}"></textarea>
-      </label>
-      <label class="task-board-field">
-        <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelGoal}</span><span class="task-board-field-hint">${tasks.fieldHintGoal}</span></span>
-        <input class="task-create-goal" type="text" placeholder="${tasks.createGoalPlaceholder}">
-      </label>
-      <label class="task-board-field">
-        <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelGoals}</span><span class="task-board-field-hint">${tasks.fieldHintGoals}</span></span>
-        <textarea class="task-create-goals" placeholder="${tasks.createGoalsPlaceholder}"></textarea>
-      </label>
+<details class="task-board-create">
+  <summary class="task-create-heading">${tasks.createHeading}</summary>
+  <form class="task-create-form">
+    <div class="task-create-template-row">
+      <select class="task-create-template" title="${tasks.createTemplateTitle}"></select>
+      <button type="button" class="task-board-button task-template-remove">${tasks.templateRemove}</button>
     </div>
-    <div class="task-board-form-column">
-      <label class="task-board-field">
-        <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelCategory}</span></span>
-        <input class="task-create-category" type="text" placeholder="${tasks.createCategoryPlaceholder}">
-      </label>
-      <label class="task-board-field">
-        <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelWorkPath}</span></span>
-        <input class="task-create-workpath" type="text" placeholder="${tasks.createWorkPathPlaceholder}" title="${tasks.workPathTitle}" autocomplete="off" spellcheck="false">
-      </label>
-      <div class="task-board-section">
-        <h3 class="task-board-section-heading">${tasks.fieldSectionLimits}</h3>
-        <div class="task-board-cap-fields">
-          <label class="task-board-field">
-            <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelTokens}</span></span>
-            <input class="task-create-tokens" type="number" min="1" step="1" placeholder="${tasks.createTokensPlaceholder}">
-          </label>
-          <label class="task-board-field">
-            <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelTurns}</span></span>
-            <input class="task-create-turns" type="number" min="1" step="1" placeholder="${tasks.createTurnsPlaceholder}">
-          </label>
-          <label class="task-board-field">
-            <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelTimeout}</span></span>
-            <input class="task-create-timeout" type="number" min="1" step="1" placeholder="${tasks.createTimeoutPlaceholder}">
-          </label>
-          <label class="task-board-field">
-            <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelAsks}</span></span>
-            <input class="task-create-asks" type="number" min="0" step="1" placeholder="${tasks.createAsksPlaceholder}" title="${tasks.asksTitle}">
-          </label>
-          <label class="task-board-field">
-            <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelPriority}</span></span>
-            <select class="task-create-priority" title="${tasks.createPriorityTitle}"></select>
-          </label>
-        </div>
-        <p class="task-board-asks-note">${tasks.fieldAsksNote}</p>
+    <div class="task-board-form-grid">
+      <div class="task-board-form-column">
+        <label class="task-board-field">
+          <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelTitle}</span><span class="task-board-field-hint">${tasks.fieldHintTitle}</span></span>
+          <input class="task-create-title" type="text" placeholder="${tasks.createTitlePlaceholder}" required>
+        </label>
+        <label class="task-board-field task-board-field-brief">
+          <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelBrief}</span></span>
+          <textarea class="task-create-brief" placeholder="${tasks.createBriefPlaceholder}"></textarea>
+        </label>
+        <label class="task-board-field">
+          <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelGoal}</span><span class="task-board-field-hint">${tasks.fieldHintGoal}</span></span>
+          <input class="task-create-goal" type="text" placeholder="${tasks.createGoalPlaceholder}">
+        </label>
+        <label class="task-board-field">
+          <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelGoals}</span><span class="task-board-field-hint">${tasks.fieldHintGoals}</span></span>
+          <textarea class="task-create-goals" placeholder="${tasks.createGoalsPlaceholder}"></textarea>
+        </label>
       </div>
-      <div class="task-board-section">
-        <h3 class="task-board-section-heading">${tasks.createSectionSchedule}</h3>
-        <div class="task-create-schedule">
-          <select class="task-create-schedule-kind" title="${tasks.createScheduleTitle}">
-            <option value="none">${tasks.scheduleNone}</option>
-            <option value="delay">${tasks.scheduleDelay}</option>
-            <option value="once">${tasks.scheduleOnce}</option>
-            <option value="interval">${tasks.scheduleInterval}</option>
-            <option value="daily">${tasks.scheduleDaily}</option>
-          </select>
-          <input class="task-create-schedule-delay" type="number" min="1" step="1" placeholder="${tasks.scheduleDelayPlaceholder}" hidden>
-          <input class="task-create-schedule-at" type="datetime-local" hidden>
-          <input class="task-create-schedule-every" type="number" min="1" step="1" placeholder="${tasks.scheduleEveryPlaceholder}" hidden>
-          <select class="task-create-schedule-unit" hidden>
-            <option value="minute">${tasks.scheduleUnitMinute}</option>
-            <option value="hour">${tasks.scheduleUnitHour}</option>
-            <option value="day">${tasks.scheduleUnitDay}</option>
-            <option value="week">${tasks.scheduleUnitWeek}</option>
-          </select>
-          <input class="task-create-schedule-time" type="time" hidden>
-          <span class="task-create-schedule-days"></span>
+      <div class="task-board-form-column">
+        <label class="task-board-field">
+          <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelCategory}</span></span>
+          <input class="task-create-category" type="text" placeholder="${tasks.createCategoryPlaceholder}">
+        </label>
+        <label class="task-board-field">
+          <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelWorkPath}</span></span>
+          <input class="task-create-workpath" type="text" placeholder="${tasks.createWorkPathPlaceholder}" title="${tasks.workPathTitle}" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="task-board-section">
+          <h3 class="task-board-section-heading">${tasks.fieldSectionLimits}</h3>
+          <div class="task-board-cap-fields">
+            <label class="task-board-field">
+              <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelTokens}</span></span>
+              <input class="task-create-tokens" type="number" min="1" step="1" placeholder="${tasks.createTokensPlaceholder}">
+            </label>
+            <label class="task-board-field">
+              <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelTurns}</span></span>
+              <input class="task-create-turns" type="number" min="1" step="1" placeholder="${tasks.createTurnsPlaceholder}">
+            </label>
+            <label class="task-board-field">
+              <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelTimeout}</span></span>
+              <input class="task-create-timeout" type="number" min="1" step="1" placeholder="${tasks.createTimeoutPlaceholder}">
+            </label>
+            <label class="task-board-field">
+              <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelAsks}</span></span>
+              <input class="task-create-asks" type="number" min="0" step="1" placeholder="${tasks.createAsksPlaceholder}" title="${tasks.asksTitle}">
+            </label>
+            <label class="task-board-field">
+              <span class="task-board-field-head"><span class="task-board-field-label">${tasks.fieldLabelPriority}</span></span>
+              <select class="task-create-priority" title="${tasks.createPriorityTitle}"></select>
+            </label>
+          </div>
+          <p class="task-board-asks-note">${tasks.fieldAsksNote}</p>
+        </div>
+        <div class="task-board-section">
+          <h3 class="task-board-section-heading">${tasks.createSectionSchedule}</h3>
+          <div class="task-create-schedule">
+            <select class="task-create-schedule-kind" title="${tasks.createScheduleTitle}">
+              <option value="none">${tasks.scheduleNone}</option>
+              <option value="delay">${tasks.scheduleDelay}</option>
+              <option value="once">${tasks.scheduleOnce}</option>
+              <option value="interval">${tasks.scheduleInterval}</option>
+              <option value="daily">${tasks.scheduleDaily}</option>
+            </select>
+            <input class="task-create-schedule-delay" type="number" min="1" step="1" placeholder="${tasks.scheduleDelayPlaceholder}" hidden>
+            <input class="task-create-schedule-at" type="datetime-local" hidden>
+            <input class="task-create-schedule-every" type="number" min="1" step="1" placeholder="${tasks.scheduleEveryPlaceholder}" hidden>
+            <select class="task-create-schedule-unit" hidden>
+              <option value="minute">${tasks.scheduleUnitMinute}</option>
+              <option value="hour">${tasks.scheduleUnitHour}</option>
+              <option value="day">${tasks.scheduleUnitDay}</option>
+              <option value="week">${tasks.scheduleUnitWeek}</option>
+            </select>
+            <input class="task-create-schedule-time" type="time" hidden>
+            <span class="task-create-schedule-days"></span>
+          </div>
         </div>
       </div>
     </div>
-  </div>
-  <div class="task-create-submits">
-    <button type="submit" class="task-board-button primary">${tasks.createSubmit}</button>
-    <button type="button" class="task-board-button task-create-job" hidden>${tasks.createJobSubmit}</button>
-  </div>
-</form>
+    <div class="task-create-submits">
+      <button type="submit" class="task-board-button primary">${tasks.createSubmit}</button>
+      <button type="button" class="task-board-button task-create-job" hidden>${tasks.createJobSubmit}</button>
+    </div>
+  </form>
+</details>
 <div class="task-board-filter">
   <select class="task-category-filter" title="${tasks.categoryFilterTitle}"></select>
 </div>

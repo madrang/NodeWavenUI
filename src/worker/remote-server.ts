@@ -569,12 +569,13 @@ export class RemoteServer {
     return DEFAULT_THEME_ID;
   }
 
-  /** Serves one static file of the phone page. The `text`, `chat-cards`, `libs`, and `themes`
-   * folders of the renderer build join the page folder, with the json-viewer element module, so
-   * the phone carries the text stack, the chat cards, Prism, and the theme files like the app.
-   * The icon set joins the same way: the rail, the file tab, and the page name their glyphs.
-   * The system prompt module of the shared build joins the same way, with the harness document
-   * module it reads: the setup card shapes its prompt selectors with the helpers of the app. */
+  /** Serves one static file of the phone page. The `text`, `chat-cards`, `pick-list`, `rail-cards`,
+   * `libs`, and `themes` folders of the renderer build join the page folder, with the json-viewer
+   * element module, so the phone carries the text stack, the chat cards, the rail cards, Prism,
+   * and the theme files like the app. The icon set joins the same way: the rail, the file tab, and
+   * the page name their glyphs. The system prompt module of the shared build joins the same way,
+   * with the harness document module it reads: the setup card shapes its prompt selectors with
+   * the helpers of the app. */
   private serveStatic(urlPath: string, response: ServerResponse): boolean {
     const relative = urlPath === '/' ? 'index.html' : urlPath.slice(1);
     const base = join(this.appRoot, 'dist', 'renderer', 'remote');
@@ -583,6 +584,8 @@ export class RemoteServer {
       relative.startsWith('chat-cards/') ||
       // The pick list of the work folder fields of the task forms comes from the renderer build.
       relative.startsWith('pick-list/') ||
+      // The cards of the rail panels come from the renderer build: their module and their sheet.
+      relative.startsWith('rail-cards/') ||
       relative.startsWith('libs/') ||
       relative.startsWith('themes/') ||
       // The permission card of the chats and of the approval tab comes from the element of the app.

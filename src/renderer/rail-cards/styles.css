@@ -1,0 +1,176 @@
+/* The cards of the rails (src/renderer/rail-cards/card.ts). The workspace window and the phone
+   page link this sheet. Every color reads a variable of the theme of the page. */
+
+/* The cards of one panel sit in groups. The heading of one group reads like the heading of a
+   group of the task board. */
+.rail-card-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rail-card-group + .rail-card-group {
+  margin-top: 10px;
+}
+
+.rail-card-group-heading {
+  margin: 0;
+  padding: 2px 9px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* One card: the head with the status pill and the time, the title, and the line of the facts.
+   A card that opens something keeps the pointer and the hover. */
+.rail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.rail-card.opens {
+  cursor: pointer;
+}
+
+.rail-card.opens:hover {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+/* The head holds the status pill and the time on one line. A narrow card drops the time under the
+   pill, at the right, because a card never cuts its time. */
+.rail-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+
+/* The status pill names the state in its color on an outline. The chart colors of the light
+   palettes keep their contrast on the plain card alone, so a chart color takes no tint. A row
+   that waits for the user takes the tint and the border of the accent, the way the task card of
+   a chat does, and the quiet tone reads in the muted color alone. */
+.rail-card-status {
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.rail-card-time {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The title of a card takes two lines at most. The records of the agents carry their brief as
+   their title, and a whole title turns the panel into a wall of text. The tip of the card holds
+   the whole title. */
+.rail-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+/* A row that ended well, or that a cancel, a dismissal, or a resolution set aside, recedes under
+   the rows that still matter: its title reads in the muted color. A row that failed keeps the
+   text color. */
+.rail-card.completed[data-tone='done'] .rail-card-title,
+.rail-card.completed[data-tone='quiet'] .rail-card-title {
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* The facts of the row sit on one line while they fit: the origin, then one chip per fact. The
+   origin takes the room the chips leave and gives it first when the line runs out. A chip that no
+   longer fits wraps onto a new line whole, and a chip wider than the line cuts with an ellipsis. */
+.rail-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 5px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.rail-card-origin {
+  flex: 1 1 0;
+  min-width: 1em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-card-chip {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 10px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The tone colors a pill and a chip the same way. The waiting tone takes the tint of the accent:
+   the accent keeps its contrast on that tint in every palette. The other tones stay on the plain
+   card, each in its color on a border of its color mixed with the border of the theme. */
+.rail-card-status[data-tone='waiting'],
+.rail-card-chip[data-tone='waiting'] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.rail-card-status[data-tone='active'],
+.rail-card-chip[data-tone='active'] {
+  color: var(--chart-5);
+  border-color: color-mix(in srgb, var(--chart-5) 45%, var(--border));
+}
+
+.rail-card-status[data-tone='queued'],
+.rail-card-chip[data-tone='queued'] {
+  color: var(--chart-3);
+  border-color: color-mix(in srgb, var(--chart-3) 45%, var(--border));
+}
+
+.rail-card-status[data-tone='done'],
+.rail-card-chip[data-tone='done'] {
+  color: var(--chart-2);
+  border-color: color-mix(in srgb, var(--chart-2) 45%, var(--border));
+}
+
+.rail-card-status[data-tone='failed'],
+.rail-card-chip[data-tone='failed'] {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 60%, var(--border));
+}

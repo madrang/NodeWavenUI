@@ -12,13 +12,19 @@
   gap: 16px;
 }
 
+/* The create form of the board is one disclosure that sits collapsed: its summary carries the
+   heading, and the form under it holds the template row, the fields, and the submits. */
 .task-board-create {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+
+.task-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
 }
 
 .task-board-create input,
@@ -52,8 +58,36 @@
 }
 
 .task-create-heading {
-  flex: 1;
-  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+/* The summaries of the two disclosures of the board, the create form and each card of a record:
+   a row that takes a click, without the marker of the platform, and with a chevron that turns from
+   the closed to the open direction. */
+.task-create-heading,
+.task-board-card > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.task-create-heading::-webkit-details-marker,
+.task-board-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.task-create-heading::before,
+.task-board-card > summary::before {
+  content: '▸';
+  color: var(--muted);
+  font-size: 11px;
+  flex: none;
+}
+
+.task-board-create[open] > .task-create-heading::before,
+.task-board-card[open] > summary::before {
+  transform: rotate(90deg);
 }
 
 /* The field grid of the board forms: blocks of at least 340px side by side, folded into one column
@@ -224,13 +258,20 @@
   letter-spacing: 0.04em;
 }
 
+/* Each card of a record is a disclosure that sits collapsed: its head is the summary, and its body
+   holds the record and its actions. The card of the edit form is an article with the same head and
+   the same body. */
 .task-board-card {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
+}
+
+.task-board-card-body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin-top: 6px;
 }
 
 .task-board-card.review {
@@ -243,13 +284,24 @@
   gap: 8px;
 }
 
+/* The title of a card head sits 3px under the top of its row and above its bottom. The margin of
+   a heading by default is one em, and that makes the row twice as high. */
 .task-board-card-head h3 {
+  margin: 3px 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
   flex: 1;
   min-width: 0;
   word-break: break-word;
+}
+
+/* A collapsed card keeps one row: its title ends in an ellipsis, and the tip of the row holds the
+   whole title. An open card shows the whole title. */
+.task-board-card:not([open]) > summary h3 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .task-board-status {
@@ -471,8 +523,8 @@ select.task-board-status {
   font-size: 11px;
 }
 
-/* The head of the create form: the heading, then the template picker at its own width, with the
-   removal of the picked template beside it. The category filter of the board stretches its select. */
+/* The template row of the create form: the picker at its own width, with the removal of the picked
+   template beside it. The category filter of the board stretches its select. */
 .task-create-template-row {
   display: flex;
   align-items: center;

@@ -98,6 +98,7 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
     categoryFilter: '',
     drafts: new Map(),
     answers: new Map(),
+    openIds: new Set(),
     requestRender: (): void => {
       rerender();
     },
@@ -110,10 +111,17 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
     // The filter and the template list follow the store, and they keep the choice of the user.
     fillCategoryFilter(categoryFilter, deps.store, edit.categoryFilter);
     refreshPickers();
-    // An answer in progress keeps its field: the rebuild hands the focus back to it.
-    const answering = Boolean(document.activeElement?.classList.contains('task-ask-input'));
+    // An answer in progress keeps its field: the rebuild hands the focus back to the same open card.
+    const active = document.activeElement;
+    const answeringId = active?.classList.contains('task-ask-input') ?
+      active.closest<HTMLElement>('.task-board-card')?.dataset.taskId ?? null :
+      null;
     groups.replaceChildren(...buildBoardSections(deps, edit));
-    const field = answering ? groups.querySelector<HTMLInputElement>('.task-ask-input') : null;
+    const field = answeringId ?
+      [...groups.querySelectorAll<HTMLElement>('.task-board-card[open]')]
+        .find((card) => card.dataset.taskId === answeringId)
+        ?.querySelector<HTMLInputElement>('.task-ask-input') ?? null :
+      null;
     if (field) {
       field.focus();
       field.setSelectionRange(field.value.length, field.value.length);
@@ -136,8 +144,12 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
   };
   openBoard = {
     focus: (target: string | null): void => {
-      // A call that names no record keeps the edit form that is open.
-      edit.editingId = target ?? edit.editingId;
+      // A call that names no record keeps the edit form that is open. A focused record also stays
+      // open in the disclosure set, so leaving the edit form keeps its details and actions visible.
+      if (target) {
+        edit.editingId = target;
+        edit.openIds.add(target);
+      }
       // The register call activates a view that exists, and mounts one that lost its tab.
       getWorkarea().register(VIEW_ID, view);
       rerender();
@@ -163,7 +175,7 @@ async function buildBoard(deps: TaskBoardDeps): Promise<void> {
  * @returns The refill of the template list, for each render of the view.
  */
 function wireCreateForm(content: HTMLElement, deps: TaskBoardDeps): () => void {
-  const form = content.querySelector<HTMLFormElement>('.task-board-create');
+  const form = content.querySelector<HTMLFormElement>('.task-create-form');
   const template = content.querySelector<HTMLSelectElement>('.task-create-template');
   const templateRemove = content.querySelector<HTMLButtonElement>('.task-template-remove');
   const title = content.querySelector<HTMLInputElement>('.task-create-title');

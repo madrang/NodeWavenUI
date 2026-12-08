@@ -453,13 +453,23 @@ describe('the remote control server', () => {
     expect(roots.map((entry) => entry.mode)).to.deep.equal(['ask', 'deny']);
   });
 
-  it('serves the icon module, its sheet, and the pick list of the renderer build to the page, and no other file of that build.', async () => {
+  it('serves the icon module, its sheet, the pick list, and the rail cards of the renderer build to the page, and no other file of that build.', async () => {
     // The app root of the spec holds no build, so the assets of the test are stubs.
     const renderer = join(root, 'dist', 'renderer');
     mkdirSync(join(renderer, 'remote'), { recursive: true });
-    // The pick list of the work folder fields joins the page from its own folder of the build.
+    // The pick list of the work folder fields and the cards of the rail panels join the page from
+    // their own folders of the build.
     mkdirSync(join(renderer, 'pick-list'), { recursive: true });
-    for (const file of ['icons.js', 'icons.css', 'main.html', 'pick-list/pick-list.js', 'pick-list/styles.css']) {
+    mkdirSync(join(renderer, 'rail-cards'), { recursive: true });
+    for (const file of [
+      'icons.js',
+      'icons.css',
+      'main.html',
+      'pick-list/pick-list.js',
+      'pick-list/styles.css',
+      'rail-cards/card.js',
+      'rail-cards/styles.css',
+    ]) {
       writeFileSync(join(renderer, file), 'stub');
     }
     for (const [file, type] of [
@@ -467,6 +477,8 @@ describe('the remote control server', () => {
       ['icons.css', 'text/css'],
       ['pick-list/pick-list.js', 'text/javascript'],
       ['pick-list/styles.css', 'text/css'],
+      ['rail-cards/card.js', 'text/javascript'],
+      ['rail-cards/styles.css', 'text/css'],
     ]) {
       const response = await fetch(`${origin}/${file}`);
       expect(response.status, file).to.equal(200);

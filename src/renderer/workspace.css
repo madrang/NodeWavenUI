@@ -423,59 +423,16 @@ body.resizing-column {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
-/* One approvals feed row: the body and the time it arrived. The state color lives on the title.
-   A pending row is clickable and opens the tab that holds its approval card. */
-.rail-event {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-  padding: 8px 9px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-}
-
-.rail-event.pending {
-  cursor: pointer;
-}
-
-.rail-event.pending:hover {
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-/* The title carries the state color: accent while it waits, the error red on a conflict, and the chart
-   green once done. A denied patch reads in the error red too. */
-.rail-event.pending .rail-event-title {
-  color: var(--accent);
-}
-
-.rail-event.conflict .rail-event-title {
-  color: var(--error);
-}
-
-.rail-event.completed .rail-event-title {
-  color: var(--chart-2);
-}
-
-.rail-event.completed.denied .rail-event-title {
-  color: var(--error);
-}
-
-/* A resolved patch row still opens its read-only review, so it keeps the pointer and the hover. */
-.rail-event.patch {
-  cursor: pointer;
-}
-
-.rail-event.patch:not(.pending):hover {
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-/* The reusable context menu: one floating action list at the pointer, above every surface. */
+/* The reusable context menu: one floating action list at the pointer, above every surface. A child
+   menu is a second root of the same kind. The width and the height stay inside the viewport, a
+   tall list scrolls, and a long label ends in an ellipsis. */
 .context-menu {
   position: fixed;
   z-index: 90;
   min-width: 160px;
+  max-width: min(320px, calc(100vw - 12px));
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
   padding: 4px;
   display: flex;
   flex-direction: column;
@@ -486,6 +443,9 @@ body.resizing-column {
 }
 
 .context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
   border: none;
   border-radius: 6px;
   background: none;
@@ -496,8 +456,32 @@ body.resizing-column {
   padding: 6px 10px;
 }
 
-.context-menu-item:hover {
+/* The label of one entry takes the room its twisty leaves. */
+.context-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An entry that opens a child menu carries the twisty of the trees at its right end, and it keeps
+   the hover tint while its child menu shows. */
+.context-menu-item.submenu::after {
+  content: '▸';
+  flex: none;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.context-menu-item:hover,
+.context-menu-item[aria-expanded='true'] {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.context-menu-item.submenu:hover::after,
+.context-menu-item.submenu[aria-expanded='true']::after {
+  color: currentColor;
 }
 
 .context-menu-item.danger {
@@ -604,31 +588,6 @@ body.resizing-column {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-
-.rail-event-body {
-  min-width: 0;
-  flex: 1;
-}
-
-.rail-event-title {
-  font-size: 12px;
-  color: var(--text);
-  overflow-wrap: break-word;
-}
-
-.rail-event-meta {
-  font-size: 11px;
-  color: var(--muted);
-  overflow-wrap: break-word;
-}
-
-.rail-event-time {
-  font-size: 10.5px;
-  color: var(--muted);
-  flex: none;
-  margin-top: 2px;
-  white-space: nowrap;
 }
 
 .rail-empty {
@@ -844,34 +803,4 @@ body.resizing-column {
   color: var(--on-accent);
   background: var(--accent-strong);
   border-color: var(--accent-strong);
-}
-
-/* A task row keeps the patch row interaction: every row opens the board. */
-.rail-event.task {
-  cursor: pointer;
-}
-
-.rail-event.task:not(.pending):hover {
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-/* The live task rows read muted: they inform, they wait for no answer. */
-.rail-event.live .rail-event-title {
-  color: var(--muted);
-}
-
-/* A job row of the schedule panel opens the board on the record of its latest fire. A paused job,
-   or one that ended, keeps the plain text color: it settled nothing. */
-.rail-event.job {
-  cursor: pointer;
-}
-
-.rail-event.job:not(.pending):hover {
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-.rail-event.job.completed .rail-event-title {
-  color: var(--text);
 }

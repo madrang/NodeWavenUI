@@ -668,8 +668,8 @@ body.rail-open #rail-scrim {
   pointer-events: auto;
 }
 
-/* The panel column of the drawer, and its sections. The row rules below mirror the rail of the
-   workspace window (`workspace.css`) with touch sizes. */
+/* The panel column of the drawer, and its sections. The cards of the rail panels come from the
+   shared card module of the rails, with their sheet (`rail-cards/styles.css`). */
 .rail-body {
   flex: 1;
   min-width: 0;
@@ -732,68 +732,10 @@ body.rail-open #rail-scrim {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
-/* One feed row: the body and the time it arrived. The state color lives on the title. A waiting
-   row opens its tab, and so does every patch, task, and job row. */
-.rail-event {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-  min-height: 44px;
-  padding: 10px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-}
-
-.rail-event.pending {
-  cursor: pointer;
-}
-
-.rail-event.pending:hover {
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-/* The title carries the state color: accent while it waits, red on a conflict, and the chart
-   green once done. A denied patch reads in the error red instead. */
-.rail-event.pending .rail-event-title {
-  color: var(--accent);
-}
-
-.rail-event.conflicted .rail-event-title {
-  color: #e05252;
-}
-
-.rail-event.completed .rail-event-title {
-  color: var(--chart-2);
-}
-
-.rail-event.completed.denied .rail-event-title {
-  color: var(--error);
-}
-
-.rail-event-body {
-  min-width: 0;
-  flex: 1;
-}
-
-.rail-event-title {
+/* The title of one card of the rails reads one step larger on the phone, the touch size of the
+   page. A whole card is the touch target of its row. */
+.rail-card-title {
   font-size: 13px;
-  color: var(--text);
-  overflow-wrap: break-word;
-}
-
-.rail-event-meta {
-  font-size: 11px;
-  color: var(--muted);
-  overflow-wrap: break-word;
-}
-
-.rail-event-time {
-  font-size: 10.5px;
-  color: var(--muted);
-  flex: none;
-  margin-top: 2px;
-  white-space: nowrap;
 }
 
 .rail-empty {
@@ -814,46 +756,6 @@ body.rail-open #rail-scrim {
 .rail-foot-note {
   font-size: 11px;
   color: var(--muted);
-}
-
-/* A resolved patch row still opens its read-only review, so it keeps the pointer and the hover. */
-.rail-event.patch {
-  cursor: pointer;
-}
-
-.rail-event.patch:not(.pending):hover {
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-/* Every task row opens its record, and the live rows read muted: they inform, they wait for no
-   answer. */
-.rail-event.task {
-  cursor: pointer;
-}
-
-.rail-event.task:not(.pending):hover {
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-.rail-event.live .rail-event-title {
-  color: var(--muted);
-}
-
-/* A job row opens its tab. A paused job, or one that ended, keeps the plain text color: it settled
-   nothing. */
-.rail-event.job {
-  cursor: pointer;
-}
-
-.rail-event.job:not(.pending):hover {
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-.rail-event.job.completed .rail-event-title {
-  color: var(--text);
 }
 
 /* One row of the files tree: the twisty, the icon of the entry, the name. Folders hold their

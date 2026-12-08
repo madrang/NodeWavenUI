@@ -96,8 +96,8 @@ export interface BoardDraft {
 }
 
 /** The edit state of the board: which card sits in its edit form, the unsaved drafts and the typed
- * answers that survive a re-render so a settle elsewhere never eats a typed change, and the
- * category filter. An empty filter shows every category. */
+ * answers that survive a re-render so a settle elsewhere never eats a typed change, the cards that
+ * sit open, and the category filter. An empty filter shows every category. */
 export interface BoardEditState {
   readonly store: TaskStore;
   editingId: string | null;
@@ -105,6 +105,9 @@ export interface BoardEditState {
   readonly drafts: Map<string, BoardDraft>;
   /** The typed answer of each ask card, so a re-render keeps the text. */
   readonly answers: Map<string, string>;
+  /** The ids of the records whose cards sit open. Every card sits collapsed, and each render builds
+   * the cards again, so a card opens again from this set alone. */
+  readonly openIds: Set<string>;
   readonly requestRender: () => void;
 }
 
@@ -612,15 +615,45 @@ function buildEditForm(task: TaskRecord, edit: BoardEditState, rules: () => read
   return form;
 }
 
-/** Builds one card of the board. A card in its edit state shows the form alone, and its status
- * badge becomes the status select. */
+/** Builds one collapsed card of the board as a `details` element that holds its head as the
+ * summary. Each render builds the cards again, so the open state of a card lives in the edit state:
+ * the card opens again while the user left it open. */
+function disclosure(id: string, edit: BoardEditState): HTMLDetailsElement {
+  const card = document.createElement('details');
+  card.open = edit.openIds.has(id);
+  card.addEventListener('toggle', () => {
+    // A toggle queued before a rerender can fire on a detached element and must not change state.
+    if (!card.isConnected) {
+      return;
+    }
+    if (card.open) {
+      edit.openIds.add(id);
+    } else {
+      edit.openIds.delete(id);
+    }
+  });
+  return card;
+}
+
+/** Builds one card of the board. A card is a disclosure that sits collapsed: its head is the
+ * summary, and its body holds the record and its actions. A card in its edit state is an article
+ * that shows the form alone in its body, and its status badge becomes the status select. */
 function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState): HTMLElement {
-  const card = document.createElement('article');
+  const editing = edit.editingId === task.id;
+  // The card of the edit form is an article with a plain head: a click on the status select of
+  // that head would toggle a summary.
+  const card: HTMLElement = editing ? document.createElement('article') : disclosure(task.id, edit);
   card.className = `task-board-card ${task.status}`;
-  const head = document.createElement('div');
+  card.dataset.taskId = task.id;
+  const head = document.createElement(editing ? 'div' : 'summary');
   head.className = 'task-board-card-head';
+  const body = document.createElement('div');
+  body.className = 'task-board-card-body';
+  card.append(head, body);
   const title = document.createElement('h3');
   title.textContent = task.title;
+  // The title of a collapsed card ends in an ellipsis, so the tip of the row holds the whole title.
+  head.title = task.title;
   head.append(title);
   // The category of the record names its group beside the title.
   if (task.category) {
@@ -641,7 +674,7 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
   // A session that waits on a permission card spends nothing. The card names the wait, and the
   // Open session action of the card reaches the chat that answers it.
   const waits = taskWaitsOnCard(task, deps.pendingRequests());
-  if (edit.editingId === task.id) {
+  if (editing) {
     head.append(buildStatusChoice(task, edit));
   } else {
     const status = document.createElement('span');
@@ -656,28 +689,27 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
     priority.textContent = translateMessage('tasks', 'priorityShort', { priority: String(task.priority) });
     head.append(priority);
   }
-  card.append(head);
   if (waits) {
     const line = document.createElement('p');
     line.className = 'task-board-note';
     line.textContent = translateMessage('tasks', 'waitsOnCard');
-    card.append(line);
+    body.append(line);
   }
-  if (edit.editingId === task.id) {
-    card.append(buildEditForm(task, edit, deps.knownPaths));
+  if (editing) {
+    body.append(buildEditForm(task, edit, deps.knownPaths));
     return card;
   }
   if (task.description) {
-    const body = document.createElement('div');
-    body.className = 'task-board-description md-body';
-    renderMarkdown(body, task.description);
-    card.append(body);
+    const description = document.createElement('div');
+    description.className = 'task-board-description md-body';
+    renderMarkdown(description, task.description);
+    body.append(description);
   }
   if (task.goal) {
     const goal = document.createElement('p');
     goal.className = 'task-board-goal';
     goal.textContent = translateMessage('tasks', 'goalPrefix', { goal: task.goal });
-    card.append(goal);
+    body.append(goal);
   }
   // The checklist: a met goal carries the evidence that met it, and an open one waits for its proof.
   if (task.goals.length > 0) {
@@ -690,7 +722,7 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
       item.textContent = entry.met && proof ? `${entry.text} (${proof})` : entry.text;
       goals.append(item);
     }
-    card.append(goals);
+    body.append(goals);
   }
   // The plan the session agent wrote: one marked step per line.
   if (task.plan.length > 0) {
@@ -702,13 +734,13 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
       item.textContent = step.text;
       plan.append(item);
     }
-    card.append(plan);
+    body.append(plan);
   }
   if (task.result) {
     const result = document.createElement('p');
     result.className = 'task-board-result';
     result.textContent = translateMessage('tasks', 'resultPrefix', { result: task.result });
-    card.append(result);
+    body.append(result);
   }
   // The caps show when the record carries one, the spend once a session ran a round, and the cause once a limit ended it.
   if (task.maxTokens || task.maxTurns || task.timeoutMs) {
@@ -719,7 +751,7 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
       turns: task.maxTurns ? String(task.maxTurns) : '–',
       minutes: task.timeoutMs ? minutesOf(task.timeoutMs) : '–',
     });
-    card.append(caps);
+    body.append(caps);
   }
   // An ask limit of the record shows with the asks of its stretch. A record that takes the default
   // of the workspace shows no line. Zero is a limit of its own, the one that turns asking off.
@@ -727,7 +759,7 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
     const asks = document.createElement('p');
     asks.className = 'task-board-caps';
     asks.textContent = translateMessage('tasks', 'askLimitLine', { limit: String(task.maxAsks), asks: String(task.asks) });
-    card.append(asks);
+    body.append(asks);
   }
   if (task.turns > 0) {
     const spend = document.createElement('p');
@@ -738,17 +770,17 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
       output: String(task.tokensOut),
       turns: String(task.turns),
     });
-    card.append(spend);
+    body.append(spend);
   }
   if (task.endCause) {
     const cause = document.createElement('p');
     cause.className = 'task-board-cause';
     cause.textContent = translateMessage('tasks', 'causePrefix', { cause: task.endCause });
-    card.append(cause);
+    body.append(cause);
   }
   const note = noteLine(task);
   if (note) {
-    card.append(note);
+    body.append(note);
   }
   const actions = document.createElement('div');
   actions.className = 'task-board-row';
@@ -764,7 +796,7 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
   // A blocked task shows the question of its session, and the field that answers it.
   if (task.status === 'blocked' && task.question) {
     // The typed answer survives a re-render, and it leaves with the answer.
-    card.append(
+    body.append(
       buildTaskAskCard(
         task.question,
         (text) => {
@@ -841,7 +873,7 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
       }, { danger: true, push: true }),
     );
   }
-  card.append(actions);
+  body.append(actions);
   return card;
 }
 
@@ -887,7 +919,7 @@ export function buildBoardSections(deps: TaskBoardDeps, edit: BoardEditState): H
     });
     section.append(head);
     for (const task of archived) {
-      section.append(buildArchivedCard(deps, task));
+      section.append(buildArchivedCard(deps, task, edit));
     }
     sections.push(section);
   }
@@ -900,29 +932,33 @@ export function buildBoardSections(deps: TaskBoardDeps, edit: BoardEditState): H
   return sections;
 }
 
-/** Builds the card of one archived record: its state, its title, its result, and the controls that
- * bring it back or remove it for good. */
-function buildArchivedCard(deps: TaskBoardDeps, task: TaskRecord): HTMLElement {
-  const card = document.createElement('article');
+/** Builds the card of one archived record, a disclosure like a live card: its head holds its state
+ * and its title, and its body holds its result and the controls that bring it back or remove it
+ * for good. */
+function buildArchivedCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState): HTMLElement {
+  const card = disclosure(task.id, edit);
   card.className = `task-board-card ${task.status}`;
-  const head = document.createElement('div');
+  const head = document.createElement('summary');
   head.className = 'task-board-card-head';
+  const body = document.createElement('div');
+  body.className = 'task-board-card-body';
+  card.append(head, body);
   const status = document.createElement('span');
   status.className = 'task-board-status';
   status.textContent = task.status;
   const title = document.createElement('h3');
   title.textContent = task.title;
+  head.title = task.title;
   head.append(status, title);
-  card.append(head);
   if (task.result) {
     const result = document.createElement('p');
     result.className = 'task-board-result';
     result.textContent = translateMessage('tasks', 'resultPrefix', { result: task.result });
-    card.append(result);
+    body.append(result);
   }
   const note = noteLine(task);
   if (note) {
-    card.append(note);
+    body.append(note);
   }
   const actions = document.createElement('div');
   actions.className = 'task-board-row';
@@ -934,6 +970,6 @@ function buildArchivedCard(deps: TaskBoardDeps, task: TaskRecord): HTMLElement {
       void deps.store.remove(task.id);
     }, { danger: true }),
   );
-  card.append(actions);
+  body.append(actions);
   return card;
 }

@@ -2,20 +2,39 @@
  * The rail of the phone page: the four panels of the left rail of the workspace window (`AppRail`
  * in `src/renderer/rail.ts`), in one drawer that slides in from the left over the page. The section
  * icons sit in the top bar. A tap on one opens its panel, and a tap on the icon of the open section
- * closes the drawer, the way the workspace rail minimizes. The events panel lists the same three
- * sources in one feed: the permission asks of the gate, the patch proposals of the write tool, and
- * the task records. The asks join as pending rows in the memory of the page, and an ask that left
- * the queue completes. A row tap opens the tab of its subject in the page and closes the drawer.
+ * closes the drawer, the way the workspace rail minimizes. Every panel lists its rows as the cards
+ * of the rails (`src/renderer/rail-cards/`): a status pill, the time, the title, and the facts of
+ * the row, in the English wording of the page. The events panel lists the same three sources in
+ * one feed: the permission asks of the gate, the patch proposals of the write tool, and the task
+ * records. The asks join as pending cards in the memory of the page, and an ask that left the
+ * queue completes. A card tap opens the tab of its subject in the page and closes the drawer.
  * The files panel lists the workspace folder as a read-only tree with lazy folder expansion, over
- * the file routes of the remote server. The tasks panel lists the task records, and the schedule
- * panel the scheduled jobs. The right click menus of the workspace rail have no place on a touch
- * screen: the job actions sit in the tab of the job, and the deletions stay on the workspace page.
+ * the file routes of the remote server. The tasks panel lists the task records in three groups,
+ * and the schedule panel the scheduled jobs. The right click menus of the workspace rail have no
+ * place on a touch screen: the job actions sit in the tab of the job, and the deletions stay on
+ * the workspace page.
  */
 
 import type { JobSchedule } from '../../shared/jobs.js';
-import type { PathRuleMode } from '../../shared/permissions.js';
-import type { TaskStatus } from '../../shared/tasks.js';
+import { TASK_PRIORITY_DEFAULT } from '../../shared/tasks.js';
+import { chatIdOfAgentSource, type PathRuleMode } from '../../shared/permissions.js';
 import { createAccessIndicator, createIcon, fileIconKind } from '../icons.js';
+import {
+  approvalTone,
+  buildRailCard,
+  buildRailGroup,
+  patchTone,
+  railTime,
+  railTimeTitle,
+  taskState,
+  taskTone,
+  type RailCard,
+  type RailChip,
+  type RailFacts,
+  type RailKind,
+  type RailState,
+  type RailTone,
+} from '../rail-cards/card.js';
 
 /** The slice of one pending ask the feed reads. */
 export interface RailAsk {
@@ -48,6 +67,9 @@ export interface RailTask {
   readonly settledAt?: string | null;
   readonly origin?: string;
   readonly parentTaskId?: string | null;
+  readonly category?: string;
+  readonly priority?: number;
+  readonly goals?: readonly { text: string; met: boolean }[];
 }
 
 /** The slice of one scheduled job the schedule panel reads. */
@@ -119,17 +141,57 @@ export interface PhoneRailDeps {
  * schedule panel builds its job rows through the same shape. */
 interface RailEvent {
   readonly id: number | string;
-  readonly kind: 'approval' | 'patch' | 'task' | 'job';
-  readonly title: string;
-  readonly meta: string;
-  readonly time: string;
+  readonly kind: RailKind;
+  /** What the card of the row shows beside its pill. */
+  readonly facts: RailFacts;
   /** The epoch time the row last changed, so every source sorts together. */
   readonly sortTime: number;
-  state: 'pending' | 'live' | 'completed';
-  outcome: 'approved' | 'denied' | 'resolved' | 'applied' | 'dismissed' | TaskStatus | null;
-  /** True on a patch whose apply failed, so the conflict still waits. */
-  conflicted: boolean;
+  state: RailState;
+  /** The tone and the label of the pill, which name the state of the row. */
+  tone: RailTone;
+  status: string;
 }
+
+/** The outcome of one approval card. Null while the ask waits. */
+type ApprovalOutcome = 'approved' | 'denied' | 'resolved' | null;
+
+/** The label of the pill of one approval by its outcome. An ask that waits is an approval. */
+const APPROVAL_LABELS: Readonly<Record<Exclude<ApprovalOutcome, null>, string>> = {
+  approved: 'Approved',
+  denied: 'Denied',
+  resolved: 'Resolved',
+};
+
+/** The label of the pill of one patch by its state. */
+const PATCH_LABELS: Readonly<Record<string, string>> = {
+  pending: 'Patch',
+  conflicted: 'Conflict',
+  applied: 'Applied',
+  dismissed: 'Dismissed',
+  denied: 'Denied',
+};
+
+/** The label of the pill of one task by its status. */
+const TASK_LABELS: Readonly<Record<string, string>> = {
+  draft: 'Draft',
+  queued: 'Queued',
+  running: 'Running',
+  blocked: 'Blocked',
+  review: 'In review',
+  done: 'Done',
+  failed: 'Failed',
+  exhausted: 'Exhausted',
+  timeout: 'Timed out',
+  cancelled: 'Cancelled',
+};
+
+/** The groups of the tasks panel, in display order. Each one takes the rows of one feed state, so
+ * a record that waits for the user never sinks under the live work. */
+const TASK_GROUPS: readonly { readonly state: RailState; readonly label: string }[] = [
+  { state: 'pending', label: 'Action needed' },
+  { state: 'live', label: 'Live' },
+  { state: 'completed', label: 'Settled' },
+];
 
 /** One lazy folder of the files tree. */
 interface TreeFolder {
@@ -157,19 +219,157 @@ function patchCounts(patch: string): { added: number; removed: number } {
   return { added, removed };
 }
 
-/** Reads the row title of one request: the action over the target. */
-function eventTitleOf(ask: RailAsk): string {
-  return `${ask.action} — ${ask.target}`;
+/** Reads the tip of one card: the whole title over the action of the card, because the card cuts
+ * a long title. */
+function tipOf(title: string, action: string): string {
+  return `${title}\n${action}`;
 }
 
-/** Reads the row meta of one request: the principal and the source that asked. */
-function eventMetaOf(ask: RailAsk): string {
-  return ask.source ? `${ask.principal} · ${ask.source}` : ask.principal;
+/** Reads the card of one feed row: its pill and the facts of its card. */
+function cardOf(event: RailEvent): RailCard {
+  return { kind: event.kind, state: event.state, tone: event.tone, status: event.status, ...event.facts };
 }
 
-/** Reads one instant as a clock time: the hour and the minute. */
-function clockOf(instant: string): string {
-  return new Date(instant).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+/** Reads the pill of one approval from its outcome: an ask that waits is an approval, and an
+ * answered ask reads its outcome. */
+function approvalPill(outcome: ApprovalOutcome): { readonly tone: RailTone; readonly status: string } {
+  return { tone: approvalTone(outcome), status: outcome ? APPROVAL_LABELS[outcome] : 'Approval' };
+}
+
+/** Reads one pending ask as a feed row: the action over the target, the principal as the origin,
+ * and the source that asked as a chip. A chat agent source names its chat. */
+function approvalEvent(ask: RailAsk): RailEvent {
+  const arrived = Date.now();
+  const chat = chatIdOfAgentSource(ask.source);
+  const chips: RailChip[] = [];
+  if (ask.source) {
+    chips.push({ text: chat ? `chat ${chat}` : ask.source, title: 'The source that asked.' });
+  }
+  const title = `${ask.action} — ${ask.target}`;
+  return {
+    id: ask.id,
+    kind: 'approval',
+    facts: {
+      title,
+      tip: tipOf(title, 'Open the approval card.'),
+      time: railTime(arrived),
+      timeTitle: railTimeTitle(arrived),
+      origin: ask.principal,
+      chips,
+    },
+    sortTime: arrived,
+    state: 'pending',
+    ...approvalPill(null),
+  };
+}
+
+/** Settles one approval card of the feed with its outcome: the pill of the card names the outcome. */
+function settleApproval(event: RailEvent, outcome: Exclude<ApprovalOutcome, null>): void {
+  event.state = 'completed';
+  event.tone = approvalTone(outcome);
+  event.status = approvalPill(outcome).status;
+}
+
+/** Reads the pill of one patch from its state. */
+function patchPill(state: string): { readonly tone: RailTone; readonly status: string } {
+  return { tone: patchTone(state), status: PATCH_LABELS[state] ?? 'Denied' };
+}
+
+/** Reads one patch record as a feed row: the file as the title, the task the patch groups under
+ * as the origin, and the lines it adds and removes as chips. */
+function patchEvent(record: RailPatch, task: { readonly title: string } | undefined): RailEvent {
+  const counts = patchCounts(record.patch);
+  const waiting = patchWaitsForReview(record.state);
+  const stamp = record.resolvedAt ?? record.createdAt;
+  const file = record.path.split('/').at(-1) ?? record.path;
+  const chips: RailChip[] = [];
+  if (counts.added > 0) {
+    chips.push({ text: `+${counts.added}`, tone: 'done', title: `${counts.added} lines added` });
+  }
+  if (counts.removed > 0) {
+    chips.push({ text: `-${counts.removed}`, tone: 'failed', title: `${counts.removed} lines removed` });
+  }
+  return {
+    id: record.id,
+    kind: 'patch',
+    facts: {
+      title: file,
+      tip: tipOf(record.path, waiting ? 'Open the review of the patch.' : 'Open the read-only review of the resolved patch.'),
+      time: railTime(stamp),
+      timeTitle: railTimeTitle(stamp),
+      origin: task?.title ?? 'no task',
+      chips,
+    },
+    sortTime: Date.parse(stamp) || Date.parse(record.createdAt) || 0,
+    state: waiting ? 'pending' : 'completed',
+    ...patchPill(record.state),
+  };
+}
+
+/** Reads the origin line of one task card: the user, the agent of a top record, or the child of
+ * another record, with the short id of its parent. A child record always comes from an agent, so
+ * the line names its parent alone. */
+function taskOrigin(task: RailTask): string {
+  if (task.origin === 'user') {
+    return 'user';
+  }
+  return task.parentTaskId ? `child of ${task.parentTaskId.slice(0, 8)}` : 'agent';
+}
+
+/** Reads the chips of one task card: the category of the record, its place in the queue off the
+ * default, and the share of its checklist a proof met. */
+function taskChips(task: RailTask): RailChip[] {
+  const chips: RailChip[] = [];
+  if (task.category) {
+    chips.push({ text: task.category, title: 'Category' });
+  }
+  if (typeof task.priority === 'number' && task.priority !== TASK_PRIORITY_DEFAULT) {
+    chips.push({
+      text: `P${task.priority}`,
+      title: 'The place of the task in the queue. The queue starts the higher numbers first.',
+    });
+  }
+  if (task.goals?.length) {
+    const met = String(task.goals.filter((goal) => goal.met).length);
+    const total = String(task.goals.length);
+    chips.push({ text: `${met}/${total} goals`, title: `${met} of ${total} checklist goals met` });
+  }
+  return chips;
+}
+
+/** Reads one task record as a row, for the events panel and the tasks panel. The time reads the
+ * settle, else the dispatch, else the create. */
+function taskEvent(task: RailTask): RailEvent {
+  const stamp = task.settledAt ?? task.dispatchedAt ?? task.createdAt;
+  return {
+    id: task.id,
+    kind: 'task',
+    facts: {
+      title: task.title,
+      tip: tipOf(task.title, 'Open the task record.'),
+      time: railTime(stamp),
+      timeTitle: railTimeTitle(stamp),
+      origin: taskOrigin(task),
+      chips: taskChips(task),
+    },
+    sortTime: Date.parse(stamp) || 0,
+    state: taskState(task.status),
+    tone: taskTone(task.status),
+    status: TASK_LABELS[task.status] ?? task.status,
+  };
+}
+
+/** Reads the pill of one job: the record of its latest fire waits for the user, the job waits its
+ * next fire, or the job paused or ended. */
+function jobPill(job: RailJob, waits: boolean): { readonly tone: RailTone; readonly status: string } {
+  const live = job.enabled && job.nextRunAt !== null;
+  if (waits) {
+    return { tone: 'waiting', status: 'To review' };
+  }
+  if (!job.enabled) {
+    return { tone: 'quiet', status: 'Paused' };
+  }
+  return live ? { tone: 'active', status: 'Scheduled' } : { tone: 'quiet', status: 'Ended' };
 }
 
 /** Reads the name of one weekday, the English wording of the task board. */
@@ -372,8 +572,7 @@ export class PhoneRail {
     if (!event || event.state === 'completed') {
       return;
     }
-    event.state = 'completed';
-    event.outcome = approve ? 'approved' : 'denied';
+    settleApproval(event, approve ? 'approved' : 'denied');
     this.renderEvents();
   }
 
@@ -384,26 +583,14 @@ export class PhoneRail {
     for (const event of this.approvals) {
       if (event.state === 'pending' && typeof event.id === 'number' && !live.has(event.id)) {
         // The ask left the queue outside this page, for example through an answer on the workspace.
-        event.state = 'completed';
-        event.outcome = 'resolved';
+        settleApproval(event, 'resolved');
       }
     }
     for (const ask of pending) {
       if (this.approvals.some((event) => event.id === ask.id && event.kind === 'approval')) {
         continue;
       }
-      const arrived = Date.now();
-      this.approvals.unshift({
-        id: ask.id,
-        kind: 'approval',
-        title: eventTitleOf(ask),
-        meta: eventMetaOf(ask),
-        time: new Date(arrived).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
-        sortTime: arrived,
-        state: 'pending',
-        outcome: null,
-        conflicted: false,
-      });
+      this.approvals.unshift(approvalEvent(ask));
     }
     this.renderEvents();
   }
@@ -411,47 +598,14 @@ export class PhoneRail {
   /** Reads the patch proposals of the server as feed rows, the second source of the events panel. */
   private patchRows(): RailEvent[] {
     const tasks = new Map(this.deps.patchTasks().map((task) => [task.id, task]));
-    return this.deps.patches().map((record) => {
-      const waiting = patchWaitsForReview(record.state);
-      const counts = patchCounts(record.patch);
-      const file = record.path.split('/').at(-1) ?? record.path;
-      const task = record.taskId ? tasks.get(record.taskId) : undefined;
-      return {
-        id: record.id,
-        kind: 'patch',
-        title: `${file} (+${counts.added} -${counts.removed})`,
-        meta: `patch · ${task?.title ?? 'no task'}`,
-        time: new Date(record.resolvedAt ?? record.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
-        sortTime: Date.parse(record.resolvedAt ?? record.createdAt) || Date.parse(record.createdAt) || 0,
-        state: (waiting ? 'pending' : 'completed') as RailEvent['state'],
-        outcome: (waiting ? null : record.state) as RailEvent['outcome'],
-        conflicted: record.state === 'conflicted',
-      };
-    });
+    return this.deps.patches().map((record) =>
+      patchEvent(record, record.taskId ? tasks.get(record.taskId) : undefined),
+    );
   }
 
-  /** Reads the task records of the server as rows, for the events panel and the tasks panel. The
-   * feed prefixes the kind, because it mixes three sources. A review row waits for the user; the
-   * live states show the work in flight; a settle completes. */
-  private taskRows(inFeed: boolean): RailEvent[] {
-    return this.deps.tasks().map((task) => {
-      const live = task.status === 'draft' || task.status === 'queued' || task.status === 'running';
-      // A review and a question of a session both wait for the user.
-      const waiting = task.status === 'review' || task.status === 'blocked';
-      const stamp = Date.parse(task.settledAt ?? task.dispatchedAt ?? task.createdAt) || 0;
-      const origin = task.origin === 'user' ? 'user' : `agent · ${task.parentTaskId ? 'child of ' + task.parentTaskId.slice(0, 8) : 'top'}`;
-      return {
-        id: task.id,
-        kind: 'task',
-        title: task.title,
-        meta: inFeed ? `task · ${task.status} · ${origin}` : `${task.status} · ${origin}`,
-        time: new Date(stamp).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
-        sortTime: stamp,
-        state: (waiting ? 'pending' : live ? 'live' : 'completed') as RailEvent['state'],
-        outcome: (waiting || live ? null : task.status) as RailEvent['outcome'],
-        conflicted: false,
-      };
-    });
+  /** Reads the task records of the server as rows, for the events panel and the tasks panel. */
+  private taskRows(): RailEvent[] {
+    return this.deps.tasks().map(taskEvent);
   }
 
   /** Re-renders the filter chips from the active filter. */
@@ -461,78 +615,32 @@ export class PhoneRail {
     }
   }
 
-  /** Builds one feed row: the state classes, the body with the title and the meta line, and the
-   * time. The caller wires the tap of the row. */
-  private buildRow(event: RailEvent, meta: string): HTMLDivElement {
-    const row = document.createElement('div');
-    const classes = ['rail-event', event.state, event.kind];
-    if (event.conflicted) {
-      classes.push('conflicted');
-    }
-    if (event.state === 'completed' && event.outcome === 'denied') {
-      classes.push('denied');
-    }
-    row.className = classes.join(' ');
-    const body = document.createElement('div');
-    body.className = 'rail-event-body';
-    const title = document.createElement('div');
-    title.className = 'rail-event-title';
-    title.textContent = event.title;
-    const metaLine = document.createElement('div');
-    metaLine.className = 'rail-event-meta';
-    metaLine.textContent = meta;
-    body.append(title, metaLine);
-    const time = document.createElement('span');
-    time.className = 'rail-event-time';
-    time.textContent = event.time;
-    row.append(body, time);
-    return row;
-  }
-
   /** Opens the tab of one row subject and closes the drawer, so the tab shows. */
   private openSubject(subject: RailSubject): void {
     this.deps.openTab(subject);
     this.close();
   }
 
-  /** Re-renders the events panel and the pending count. The waiting events pin to the top, oldest
-   * first, so nothing that needs an answer sinks under the history. The live task rows follow,
-   * then the completed events, newest first. */
+  /** Re-renders the events panel and the pending count. The waiting cards pin to the top, oldest
+   * first, so nothing that needs an answer sinks under the history. The live task cards follow,
+   * then the settled cards, newest first. */
   private renderEvents(): void {
     this.eventList.replaceChildren();
-    const merged = [...this.approvals, ...this.patchRows(), ...this.taskRows(true)].sort(sortFeed);
+    const merged = [...this.approvals, ...this.patchRows(), ...this.taskRows()].sort(sortFeed);
     const visible = merged.filter((event) =>
       this.filter === 'all' ? true : this.filter === 'pending' ? event.state === 'pending' : event.state === 'completed',
     );
     for (const event of visible) {
-      const row = this.buildRow(event, event.state === 'completed' ? `${event.meta} · ${event.outcome}` : event.meta);
-      // An approval row opens the tab that holds the approval card, pending or settled.
-      if (event.kind === 'approval') {
-        row.title = 'Open the approval card.';
-        row.addEventListener('click', () => {
-          if (typeof event.id === 'number') {
-            this.openSubject({ kind: 'approval', id: event.id });
-          }
-        });
-      }
-      // Every task row opens the tab of its record, which carries the dispatch and the review actions.
-      if (event.kind === 'task') {
-        row.title = 'Open the task record.';
-        row.addEventListener('click', () => {
-          if (typeof event.id === 'string') {
-            this.openSubject({ kind: 'task', id: event.id });
-          }
-        });
-      }
-      // A patch row opens its review: the waiting one with its actions, a settled one read-only.
-      if (event.kind === 'patch') {
-        row.title = event.state === 'pending' ? 'Open the review of the patch.' : 'Open the read-only review of the resolved patch.';
-        row.addEventListener('click', () => {
-          if (typeof event.id === 'number') {
-            this.openSubject({ kind: 'patch', id: event.id });
-          }
-        });
-      }
+      // An approval card opens the tab that holds the approval card, pending or settled. Every task
+      // card opens the tab of its record, and every patch card its review: the waiting one with its
+      // actions, a settled one read-only.
+      const row = buildRailCard(cardOf(event), () => {
+        if (typeof event.id === 'number' && (event.kind === 'approval' || event.kind === 'patch')) {
+          this.openSubject({ kind: event.kind, id: event.id });
+        } else if (typeof event.id === 'string' && event.kind === 'task') {
+          this.openSubject({ kind: 'task', id: event.id });
+        }
+      });
       this.eventList.append(row);
     }
     if (visible.length === 0) {
@@ -546,21 +654,28 @@ export class PhoneRail {
     this.eventCount.textContent = pendingCount === 1 ? '1 pending' : `${pendingCount} pending`;
   }
 
-  /** Renders the tasks panel and the waiting count. The rows are the task rows of the feed under
-   * the feed order: the waiting reviews pin to the top, oldest first, then the live records, then
-   * the settles, newest first. Every row opens the tab of its record. */
+  /** Renders the tasks panel in three groups, in the order of the feed: the records that wait for
+   * the user, oldest first, then the live records, then the settles, newest first. Every card
+   * opens the tab of its record. */
   private renderTasks(): void {
     this.taskList.replaceChildren();
-    const rows = this.taskRows(false).sort(sortFeed);
-    for (const event of rows) {
-      const row = this.buildRow(event, event.meta);
-      row.title = 'Open the task record.';
-      row.addEventListener('click', () => {
-        if (typeof event.id === 'string') {
-          this.openSubject({ kind: 'task', id: event.id });
-        }
-      });
-      this.taskList.append(row);
+    const rows = this.taskRows().sort(sortFeed);
+    for (const group of TASK_GROUPS) {
+      const members = rows.filter((event) => event.state === group.state);
+      if (members.length === 0) {
+        continue;
+      }
+      const section = buildRailGroup(`${group.label} (${members.length})`);
+      for (const event of members) {
+        section.append(
+          buildRailCard(cardOf(event), () => {
+            if (typeof event.id === 'string') {
+              this.openSubject({ kind: 'task', id: event.id });
+            }
+          }),
+        );
+      }
+      this.taskList.append(section);
     }
     if (rows.length === 0) {
       const empty = document.createElement('p');
@@ -592,44 +707,37 @@ export class PhoneRail {
       // A review and a question of a session both wait for the user.
       const waits = record?.status === 'review' || record?.status === 'blocked';
       const live = job.enabled && job.nextRunAt !== null;
-      const meta = [scheduleLabel(job.schedule)];
-      if (!job.enabled) {
-        meta.push('paused');
-      } else if (!job.nextRunAt) {
-        meta.push('no next run');
-      } else {
-        meta.push(`next ${clockOf(job.nextRunAt)}`);
-      }
+      const chips: RailChip[] = [];
       if (job.lastError) {
-        meta.push('last fire failed');
+        chips.push({ text: 'Failed', tone: 'failed', title: 'last fire failed' });
       }
-      if (waits) {
-        meta.push('1 to review');
-      }
+      // The time reads the next fire, or the last one of a job that holds no next fire.
+      const instant = job.nextRunAt ?? job.lastRunAt;
       rows.push({
         job,
         event: {
           id: job.id,
           kind: 'job',
-          title: job.title,
-          meta: meta.join(' · '),
-          // The time column reads the next fire, or the last one of a job that holds no next fire.
-          time: job.nextRunAt || job.lastRunAt ? clockOf(job.nextRunAt ?? job.lastRunAt ?? '') : '',
-          sortTime: Date.parse(job.nextRunAt ?? job.lastRunAt ?? job.createdAt) || 0,
-          state: (waits ? 'pending' : live ? 'live' : 'completed') as RailEvent['state'],
-          outcome: null,
-          conflicted: false,
+          facts: {
+            title: job.title,
+            tip: tipOf(job.title, 'Open the job and the record of its latest fire.'),
+            ...(instant ? { time: railTime(instant), timeTitle: railTimeTitle(instant) } : { time: '' }),
+            origin: scheduleLabel(job.schedule),
+            chips,
+          },
+          sortTime: Date.parse(instant ?? job.createdAt) || 0,
+          state: waits ? 'pending' : live ? 'live' : 'completed',
+          ...jobPill(job, waits),
         },
       });
     }
     rows.sort((left, right) => sortFeed(left.event, right.event));
     for (const { event, job } of rows) {
-      const row = this.buildRow(event, event.meta);
-      row.title = 'Open the job and the record of its latest fire.';
-      row.addEventListener('click', () => {
-        this.openSubject({ kind: 'job', id: job.id });
-      });
-      this.scheduleList.append(row);
+      this.scheduleList.append(
+        buildRailCard(cardOf(event), () => {
+          this.openSubject({ kind: 'job', id: job.id });
+        }),
+      );
     }
     if (rows.length === 0) {
       const empty = document.createElement('p');

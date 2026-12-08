@@ -26,6 +26,7 @@ import type { PermissionGate } from './permission-gate.js';
 import { PatchStore } from './patch-store.js';
 import { TaskStore } from './task-store.js';
 import { JobStore } from './job-store.js';
+import type { TaskBoardDeps } from './task-board.js';
 import { openTaskBoardView } from './views/task-board/view.js';
 import { openEditorView } from './editor-view.js';
 import { openPatchReviewView } from './patch-review.js';
@@ -278,6 +279,8 @@ export class MainApp implements McpSessionSink {
       openTaskBoard: (id) => {
         this.openTaskBoard(id ?? undefined);
       },
+      // The right click of a draft in the rail dispatches through the callbacks of the board.
+      ...this.taskSessionDeps(),
       openFile: (path, separateTab) => {
         void openEditorView(
           path,
@@ -814,6 +817,22 @@ export class MainApp implements McpSessionSink {
     });
   }
 
+  /** The session callbacks the rail and the task board share: the dispatch onto a picked session,
+   * the new chat that waits for a draft, and the sessions a dispatch can bind. */
+  private taskSessionDeps(): Pick<TaskBoardDeps, 'dispatch' | 'openTaskChat' | 'sessions'> {
+    return {
+      dispatch: (id, mode, sessionFileId) => {
+        // A refusal of the dispatch reaches the log. The board holds no status line.
+        this.fire(`the dispatch of task ${id}`, this.chats.dispatch(id, mode, sessionFileId));
+      },
+      openTaskChat: (taskId) => {
+        void this.newChat(taskId);
+      },
+      sessions: () =>
+        this.chats.list().map((chat) => ({ fileId: chat.fileId, title: chat.title })),
+    };
+  }
+
   /** Opens the task board in the center workspace. A focus id opens that record in its edit form. */
   private openTaskBoard(focusId?: string): void {
     const store = this.taskStore;
@@ -827,10 +846,7 @@ export class MainApp implements McpSessionSink {
       knownPaths: () => this.settingsView.pathRules,
       pendingRequests: () => this.permissionGate?.pendingRequests() ?? [],
       subscribePermissions: (listener) => this.permissionGate?.subscribe(listener) ?? ((): void => {}),
-      dispatch: (id, mode, sessionFileId) => {
-        // A refusal of the dispatch reaches the log. The board holds no status line.
-        this.fire(`the dispatch of task ${id}`, this.chats.dispatch(id, mode, sessionFileId));
-      },
+      ...this.taskSessionDeps(),
       retry: (id, mode, sessionFileId) => {
         this.fire(`the retry of task ${id}`, store.retry(id, mode, sessionFileId));
       },
@@ -842,14 +858,9 @@ export class MainApp implements McpSessionSink {
             listener();
           }
         }),
-      openTaskChat: (taskId) => {
-        void this.newChat(taskId);
-      },
       openSession: (chatId) => {
         this.activateChat(chatId);
       },
-      sessions: () =>
-        this.chats.list().map((chat) => ({ fileId: chat.fileId, title: chat.title })),
       returnTask: (id, comment) => {
         this.fire(`the return of task ${id}`, this.chats.returnTask(id, comment));
       },
