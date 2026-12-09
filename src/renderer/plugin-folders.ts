@@ -28,23 +28,27 @@ export interface PluginFolderFs {
  */
 export function bridgePluginFolderFs(): PluginFolderFs {
   const unreadable = (path: string): Error => new Error(`The path "${path}" could not be read through the bridge.`);
-  const notNull = <T>(value: T | null, path: string): T => {
-    // eslint-disable-next-line local/prefer-truthiness -- the bridge marks a failed read with null, an empty value is valid data
-    if (value === null) {
+  const requireObject = <T extends object>(value: T | null, path: string): T => {
+    if (!value) {
       throw unreadable(path);
     }
     return value;
   };
   return {
-    readdir: (path) => listDirectoryNames(path).then((names) => notNull(names, path)),
+    readdir: (path) => listDirectoryNames(path).then((names) => requireObject(names, path)),
     readFile: ((path: string, encoding?: 'utf-8') => {
       if (encoding === 'utf-8') {
-        return readTextFile(path).then((text) => notNull(text, path));
+        return readTextFile(path).then((text) => {
+          if (typeof text !== 'string') {
+            throw unreadable(path);
+          }
+          return text;
+        });
       }
-      return readDataFile(path).then((data) => notNull(data, path));
+      return readDataFile(path).then((data) => requireObject(data, path));
     }) as PluginFolderFs['readFile'],
     stat: async (path) => {
-      const stat = notNull(await statPath(path), path);
+      const stat = requireObject(await statPath(path), path);
       return { isDirectory: () => stat.directory };
     },
   };
@@ -117,8 +121,8 @@ export function isPluginFolderManifest(value: unknown): value is PluginFolderMan
     candidate.name.length > 0 &&
     typeof candidate.entry === 'string' &&
     isSafeEntry(candidate.entry) &&
-    (candidate.version === undefined || typeof candidate.version === 'string') &&
-    (candidate.description === undefined || typeof candidate.description === 'string')
+    (typeof candidate.version === 'undefined' || typeof candidate.version === 'string') &&
+    (typeof candidate.description === 'undefined' || typeof candidate.description === 'string')
   );
 }
 
@@ -129,7 +133,7 @@ function readStoredPluginFolder(value: unknown): StoredPluginFolder {
   }
   const candidate = value as Record<string, unknown>;
   return {
-    enabled: candidate.enabled === true,
+    enabled: typeof candidate.enabled === 'boolean' && candidate.enabled,
     ...(typeof candidate.digest === 'string' ? { digest: candidate.digest } : {}),
   };
 }

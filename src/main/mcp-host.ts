@@ -391,7 +391,7 @@ async function answer(
       sessionId,
       toolName: name,
       summary: summarizeToolResult(result),
-      isError: result.isError === true,
+      isError: Boolean(result.isError),
       json: jsonOfResult(result),
       images: imagesOfResult(result),
     });

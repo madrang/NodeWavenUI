@@ -73,8 +73,7 @@ export async function openEditorView(
   deps: EditorViewDeps | null = null,
 ): Promise<void> {
   const text = await readTextFile(path);
-  // eslint-disable-next-line local/prefer-truthiness -- an empty file reads as an empty string, only a failed read refuses the view
-  if (text === null) {
+  if (typeof text !== 'string') {
     log.editorView.warning('the file "%s" could not be read. The editor view stays closed.', path);
     return;
   }

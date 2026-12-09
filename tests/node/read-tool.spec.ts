@@ -50,7 +50,7 @@ describe('the read tool', () => {
           _source?: string | null,
           preauthorized?: boolean,
         ) => {
-          checks.push({ action, path: target.path ?? target.kind, preauthorized: preauthorized === true });
+          checks.push({ action, path: target.path ?? target.kind, preauthorized: Boolean(preauthorized) });
         },
       },
       mcpClients: {
@@ -127,7 +127,7 @@ describe('the read tool', () => {
           _source?: string | null,
           preauthorized?: boolean,
         ) => {
-          checks.push({ action, path: target.path ?? '', preauthorized: preauthorized === true });
+          checks.push({ action, path: target.path ?? '', preauthorized: Boolean(preauthorized) });
         },
       },
       mcpClients: { readResource: async (uri: string) => uri },
@@ -196,7 +196,7 @@ describe('the read tool', () => {
             _source?: string | null,
             preauthorized?: boolean,
           ) => {
-            checks.push({ action, path: target.path ?? '', preauthorized: preauthorized === true });
+            checks.push({ action, path: target.path ?? '', preauthorized: Boolean(preauthorized) });
           },
         },
         mcpClients: { readResource: async (uri: string) => uri },

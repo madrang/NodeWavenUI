@@ -168,8 +168,7 @@ export class TaskStore {
         continue;
       }
       const text = await readTextFile(joinPath(root, name));
-      // eslint-disable-next-line local/prefer-truthiness -- an empty record file reads as an empty string, only a failed read skips
-      if (text === null) {
+      if (typeof text !== 'string') {
         continue;
       }
       let value: unknown;

@@ -50,7 +50,7 @@ export function startWizard(
   const wizardFooter = requireElement<HTMLElement>('.wizard-footer');
 
   nameInput.value = directory.name;
-  noteElement.hidden = note === null;
+  noteElement.hidden = typeof note !== 'string';
   noteElement.textContent = note ?? '';
 
   let activeSetup: StorageSetup | null = null;

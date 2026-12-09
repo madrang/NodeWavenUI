@@ -69,6 +69,10 @@ export interface RemoteChatSession {
   /** The provider account and the model the chat bound on its first send, when it sent one. */
   readonly boundProviderId?: string;
   readonly boundModel?: string;
+  /** The context tokens of the last request, when the provider reported usage. */
+  readonly contextTokens?: number;
+  /** The output tokens of the whole chat, summed over the requests the provider reported. */
+  readonly outputTokens?: number;
 }
 
 /** The state the server serves: the same snapshots every surface sees. */
@@ -837,8 +841,7 @@ export class RemoteServer {
       const relative = segments.length > 0 ? segments.join('/') : basename(file);
       // A NUL byte in the head marks a binary file. A byte sequence outside UTF-8 marks one too,
       // so a file in another encoding never reads as text with replacement characters.
-      // eslint-disable-next-line local/prefer-truthiness -- an empty file reads as empty text, only bytes outside UTF-8 count as binary
-      if (text === null || text.slice(0, BINARY_HEAD_LENGTH).includes('\0')) {
+      if (typeof text !== 'string' || text.slice(0, BINARY_HEAD_LENGTH).includes('\0')) {
         this.answerJson(response, { path: relative, binary: true });
         return;
       }

@@ -83,7 +83,7 @@ export function registerProviderCors(session: Session): void {
       throw new Error('The provider CORS allowlist needs a list of base URLs.');
     }
     const bases = urls.map(readBaseUrl);
-    if (bases.some((base) => base === null)) {
+    if (bases.some((base) => !base)) {
       throw new Error('The provider CORS allowlist holds a value that is no http or https URL.');
     }
     allowedBases.clear();

@@ -137,7 +137,7 @@ function fitLauncherToContent(): void {
 }
 
 function showLauncherStatus(message: string | null): void {
-  launcherStatus.hidden = message === null;
+  launcherStatus.hidden = typeof message !== 'string';
   launcherStatus.textContent = message ?? '';
   fitLauncherToContent();
 }

@@ -55,7 +55,7 @@ function readString(value: unknown, fallback = ''): string {
 }
 
 function readBoolean(value: unknown): boolean {
-  return value === true;
+  return typeof value === 'boolean' && value;
 }
 
 function readSchema(value: unknown): Record<string, unknown> {
@@ -107,8 +107,7 @@ function renderCallContent(result: unknown): McpCallResult {
     } else if (entry.type === 'resource') {
       const resource = asRecord(entry.resource);
       const text = resource ? asString(resource.text) : null;
-      // eslint-disable-next-line local/prefer-truthiness -- an empty resource text is a valid render, only null falls back
-      parts.push(text !== null ? text : `[resource ${resource ? readString(resource.uri) : 'unknown'}]`);
+      parts.push(typeof text === 'string' ? text : `[resource ${resource ? readString(resource.uri) : 'unknown'}]`);
     }
   }
   const text = parts.length > 0 ? parts.join('\n') : JSON.stringify(result);

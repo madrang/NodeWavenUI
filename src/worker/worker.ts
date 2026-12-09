@@ -26,6 +26,7 @@ import { JobScheduler } from './job-scheduler.js';
 import { ChatSessionStore } from './chat-sessions.js';
 import { ChatEngine, type EngineMainCalls } from './chat-engine.js';
 import { ProviderHealth } from './provider-health.js';
+import { ProviderCatalog } from './provider-catalog.js';
 import { workerPromptFileLister, workerSystemPromptSources } from './system-prompts.js';
 import { migrateCoreWorkspaceData } from './workspace-migration.js';
 import { readTextFile } from './node-file-system.js';
@@ -55,6 +56,7 @@ import {
   readPermissionCheckPayload,
   readPermissionResolvePayload,
   readPermissionRulePayload,
+  readProviderModelsPayload,
   readChatSessionPayload,
   readSettingsKeyPayload,
   readSettingsSetPayload,
@@ -131,6 +133,9 @@ let engine: ChatEngine | null = null;
 /** The health of the provider accounts: their breakers and the allowance their usage reports.
  * Null until the start message opened the storage. */
 let providerHealth: ProviderHealth | null = null;
+
+/** The live model catalog cache for accounts whose preset publishes model metadata. */
+let providerCatalog: ProviderCatalog | null = null;
 
 /** The settings store and the storage sharing registry the engine reads. Null until the start message opened the storage. */
 let settingsStore: WorkspaceSettingsStore | null = null;
@@ -354,8 +359,7 @@ async function openStorage(start: WorkerStart): Promise<void> {
   const docsRoot = join(start.appRoot, 'dist', 'renderer');
   setHarnessDocLoader(async (file) => {
     const text = await readTextFile(join(docsRoot, file));
-    // eslint-disable-next-line local/prefer-truthiness -- an empty document is present, only a failed read counts as absent
-    if (text === null) {
+    if (typeof text !== 'string') {
       throw new Error(`The harness document ${file} is not on disk under ${docsRoot}.`);
     }
     return text;
@@ -376,6 +380,8 @@ async function openStorage(start: WorkerStart): Promise<void> {
   // as soon as it takes a task again.
   const health = new ProviderHealth({ settings });
   providerHealth = health;
+  const catalog = new ProviderCatalog({ settings });
+  providerCatalog = catalog;
   health.subscribe(() => {
     void emitProviderState();
     engine?.pumpTasks();
@@ -392,6 +398,7 @@ async function openStorage(start: WorkerStart): Promise<void> {
     settings: settingsStore,
     storageShares,
     health,
+    catalog,
     promptSources: workerSystemPromptSources(),
     listPromptFiles: workerPromptFileLister(start.directoryPath),
     main: mainCallsSurface,
@@ -408,6 +415,7 @@ async function openStorage(start: WorkerStart): Promise<void> {
   await engine.restore();
   // The usage monitor reads the allowance of every account now, and again on its interval.
   health.start();
+  catalog.start();
   // Denials and returns leave for the agent of their chat. Every record change pumps the queue,
   // and a settle reaches the origin chat that did not cause it. A cancel from outside also stops
   // the turn of the session that ran the task.
@@ -559,6 +567,8 @@ function remoteChatSession(chat: CoreChat): RemoteChatSession {
     ...(chat.waitingTaskId ? { waitingTaskId: chat.waitingTaskId } : {}),
     ...(chat.boundProviderId ? { boundProviderId: chat.boundProviderId } : {}),
     ...(chat.boundModel ? { boundModel: chat.boundModel } : {}),
+    ...(typeof chat.contextTokens === 'number' ? { contextTokens: chat.contextTokens } : {}),
+    ...(typeof chat.outputTokens === 'number' ? { outputTokens: chat.outputTokens } : {}),
     ...(chat.systemPrompt ? { systemPrompt: chat.systemPrompt } : {}),
   };
 }
@@ -597,6 +607,7 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
       // The usage monitor reads the accounts of the registry, so a saved registry reads at once.
       if (request.key === PROVIDER_ACCOUNTS_KEY) {
         void providerHealth?.refresh();
+        void providerCatalog?.prefetch();
       }
       replyValue(id, null);
       return;
@@ -987,6 +998,15 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
       replyValue(id, { states: await engine.providerStates() } satisfies CoreProviderStates);
       return;
     }
+    case 'provider.models': {
+      const call = readProviderModelsPayload(payload);
+      if (!call || !providerCatalog) {
+        replyError(id, 'The provider.models call needs an open catalog and an account id.');
+        return;
+      }
+      replyValue(id, await providerCatalog.listForAccount(call.accountId, call.refresh));
+      return;
+    }
     case 'chat.sessions.load': {
       if (!chatSessions) {
         replyError(id, 'The worker core holds no chat session store.');
@@ -1188,10 +1208,10 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
         return;
       }
       const config: RemoteServerConfig = {
-        enabled: payload.enabled === true,
+        enabled: typeof payload.enabled === 'boolean' && payload.enabled,
         port: typeof payload.port === 'number' && Number.isInteger(payload.port) && payload.port > 0 && payload.port < 65536 ? payload.port : 9777,
         bind,
-        allowPlainHttp: payload.allowPlainHttp === true,
+        allowPlainHttp: typeof payload.allowPlainHttp === 'boolean' && payload.allowPlainHttp,
       };
       await remote.configure(config);
       replyValue(id, { origin: remote.origin(), interfaces: remote.bindableAddresses() });

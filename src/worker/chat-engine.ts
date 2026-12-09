@@ -21,7 +21,12 @@ import type { PathRule, PermissionRule } from '../shared/permissions.js';
 import type { McpCallResult, McpNativeTool } from '../shared/mcp-endpoints.js';
 import { presetOfAccount } from '../shared/provider-presets/index.js';
 import { usageHold, type ProviderHold } from '../shared/provider-usage.js';
-import { effectiveDefaultAccount, effectiveDefaultModel, modelDisplayName, modelVision } from '../shared/workspace.js';
+import {
+  effectiveDefaultAccount,
+  effectiveDefaultModel,
+  modelContextWindow,
+  modelVision,
+} from '../shared/workspace.js';
 import type { ProviderAccount, ProviderRegistry } from '../shared/workspace.js';
 import {
   TASK_PLAN_REMINDER_ROUNDS,
@@ -74,6 +79,7 @@ import type { TaskStore } from './task-store.js';
 import type { TaskTemplateStore } from './task-templates.js';
 import type { EvidenceVerification, TaskToolDeps } from './task-tools.js';
 import type { ProviderHealth } from './provider-health.js';
+import type { ProviderCatalog } from './provider-catalog.js';
 
 /** The gate the engine needs: the permission check of the tools, the rules the tool layer reads, and
  * the memory of the choices the chats remember. */
@@ -134,6 +140,8 @@ export interface ChatEngineDeps {
   /** The health of the provider accounts: the breaker that trips an account after a spike of
    * failures, and the allowance its usage reports. */
   readonly health: ProviderHealth;
+  /** The live model catalog cache, for presets that publish context sizes and capabilities. */
+  readonly catalog?: ProviderCatalog;
   /** The wait before the first retry of a round that failed a task session. The engine default is
    * three seconds. The specs shorten it. */
   readonly taskRetryDelayMs?: number;
@@ -341,10 +349,8 @@ export class ChatEngine {
         entries: [...session.entries],
         ...(session.boundProviderId ? { boundProviderId: session.boundProviderId } : {}),
         ...(session.boundModel ? { boundModel: session.boundModel } : {}),
-        // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real recorded usage, only absence drops the field
-        ...(session.contextTokens !== undefined ? { contextTokens: session.contextTokens } : {}),
-        // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real recorded usage, only absence drops the field
-        ...(session.outputTokens !== undefined ? { outputTokens: session.outputTokens } : {}),
+        ...(typeof session.contextTokens === 'number' ? { contextTokens: session.contextTokens } : {}),
+        ...(typeof session.outputTokens === 'number' ? { outputTokens: session.outputTokens } : {}),
         ...(session.systemPrompt ? { boundSystemPrompt: session.systemPrompt } : {}),
         ...(session.systemEnvironment ? { boundEnvironment: session.systemEnvironment } : {}),
         ...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
@@ -702,6 +708,17 @@ export class ChatEngine {
     return [...this.deps.promptSources, ...((await this.deps.listPromptFiles?.()) ?? [])];
   }
 
+  /** Reads the effective vision flag and context window of one model, overlaying the live catalog when cached. */
+  private resolveModelInfo(
+    account: ProviderAccount,
+    modelId: string,
+  ): { readonly vision: boolean; readonly contextWindow: number | null } {
+    if (this.deps.catalog) {
+      return this.deps.catalog.resolveModel(account, modelId);
+    }
+    return { vision: modelVision(account, modelId), contextWindow: modelContextWindow(account, modelId) };
+  }
+
   /** Reads the connection menu a first send picks from: every account with its models, and the
    * defaults of the registry. No key and no address ride along. */
   async connectionMenu(): Promise<CoreConnectionMenu> {
@@ -710,7 +727,14 @@ export class ChatEngine {
       accounts: registry.accounts.map((account) => ({
         id: account.id,
         label: account.label,
-        models: account.models.map((model) => ({ id: model.id, label: modelDisplayName(account, model.id) })),
+        models: account.models.map((model) => {
+          const info = this.resolveModelInfo(account, model.id);
+          return {
+            id: model.id,
+            label: info.vision ? `${model.id} · vision` : model.id,
+            ...(info.contextWindow ? { contextWindow: info.contextWindow } : {}),
+          };
+        }),
       })),
       defaultProviderId: registry.defaultProviderId,
       defaultModel: registry.defaultModel,
@@ -1050,10 +1074,8 @@ export class ChatEngine {
       entries: chat.entries,
       ...(chat.boundProviderId ? { boundProviderId: chat.boundProviderId } : {}),
       ...(chat.boundModel ? { boundModel: chat.boundModel } : {}),
-      // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real recorded usage, only absence drops the field
-      ...(chat.contextTokens !== undefined ? { contextTokens: chat.contextTokens } : {}),
-      // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real recorded usage, only absence drops the field
-      ...(chat.outputTokens !== undefined ? { outputTokens: chat.outputTokens } : {}),
+      ...(typeof chat.contextTokens === 'number' ? { contextTokens: chat.contextTokens } : {}),
+      ...(typeof chat.outputTokens === 'number' ? { outputTokens: chat.outputTokens } : {}),
       ...(chat.boundSystemPrompt ? { systemPrompt: chat.boundSystemPrompt } : {}),
       ...(chat.boundEnvironment ? { systemEnvironment: chat.boundEnvironment } : {}),
       ...(chat.thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
@@ -1181,7 +1203,7 @@ export class ChatEngine {
       if (!account || !chat.boundModel) {
         return null;
       }
-      return { account, model: chat.boundModel, vision: modelVision(account, chat.boundModel) };
+      return { account, model: chat.boundModel, vision: this.resolveModelInfo(account, chat.boundModel).vision };
     }
     const account =
       registry.accounts.find((candidate) => candidate.id === picks?.providerId) ?? effectiveDefaultAccount(registry);
@@ -1195,7 +1217,7 @@ export class ChatEngine {
     if (!model) {
       return null;
     }
-    return { account, model, vision: modelVision(account, model) };
+    return { account, model, vision: this.resolveModelInfo(account, model).vision };
   }
 
   /** Runs one agent turn that answers the latest user message of the chat: resolves the connection,
@@ -2125,7 +2147,7 @@ export class ChatEngine {
     while (typeof limit !== 'number' || turn < limit) {
       turn += 1;
       // A round counts as a wrap-up round when its request went out after the wrap-up began.
-      const inWrapup = wrapup !== null;
+      const inWrapup = Boolean(wrapup);
       if (wrapup && !announced) {
         // The words land as user text, so the model reads them in this round and in every later one.
         announced = true;
@@ -2431,7 +2453,7 @@ export class ChatEngine {
       workspacePath: this.deps.workspacePath,
       platform: process.platform,
       shell: (await statPath('/bin/bash')) ? 'bash' : 'sh',
-      gitRepository: (await nearestAncestorWith(workPath, '.git')) !== null,
+      gitRepository: Boolean(await nearestAncestorWith(workPath, '.git')),
       pathRules,
     });
   }
@@ -2581,10 +2603,8 @@ export class ChatEngine {
       createdAt: chat.createdAt,
       ...(chat.boundProviderId ? { boundProviderId: chat.boundProviderId } : {}),
       ...(chat.boundModel ? { boundModel: chat.boundModel } : {}),
-      // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real recorded usage, only absence drops the field
-      ...(chat.contextTokens !== undefined ? { contextTokens: chat.contextTokens } : {}),
-      // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real recorded usage, only absence drops the field
-      ...(chat.outputTokens !== undefined ? { outputTokens: chat.outputTokens } : {}),
+      ...(typeof chat.contextTokens === 'number' ? { contextTokens: chat.contextTokens } : {}),
+      ...(typeof chat.outputTokens === 'number' ? { outputTokens: chat.outputTokens } : {}),
       ...(chat.boundSystemPrompt ? { systemPrompt: chat.boundSystemPrompt } : {}),
       ...(chat.thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
       ...(chat.taskId ? { taskId: chat.taskId } : {}),

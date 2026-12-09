@@ -87,7 +87,12 @@ function isSeriesList(value: unknown): value is readonly GraphSeries[] {
     const record = series as Record<string, unknown>;
     const name = record['name'];
     const points = record['points'];
-    return (name === undefined || typeof name === 'string') && Array.isArray(points) && points.length > 0 && points.every(isPoint);
+    return (
+      (typeof name === 'undefined' || typeof name === 'string') &&
+      Array.isArray(points) &&
+      points.length > 0 &&
+      points.every(isPoint)
+    );
   });
 }
 
@@ -394,7 +399,7 @@ function startLive(spec: unknown): string {
   }
   const title = readTitle(record);
   const unit = String(record['unit'] ?? '');
-  const wantMean = !record['mean'] ? false : record['mean'] === true;
+  const wantMean = typeof record['mean'] === 'boolean' && record['mean'];
   surface.replaceChildren();
   lastDraw = null;
   emptyHint.hidden = true;

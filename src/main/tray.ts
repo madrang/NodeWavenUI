@@ -47,5 +47,5 @@ export function removeTray(): void {
 
 /** True while the tray holds the app alive. */
 export function trayActive(): boolean {
-  return tray !== null;
+  return Boolean(tray);
 }

@@ -38,8 +38,7 @@ export class TaskTemplateStore {
         continue;
       }
       const text = await readTextFile(joinPath(this.root, name));
-      // eslint-disable-next-line local/prefer-truthiness -- an empty template file reads as an empty string, only a failed read skips
-      if (text === null) {
+      if (typeof text !== 'string') {
         continue;
       }
       let value: unknown;

@@ -426,8 +426,7 @@ export class OpenAiInferenceProvider implements InferenceProvider {
         function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
       }));
     }
-    // eslint-disable-next-line local/prefer-truthiness -- temperature zero is a valid deterministic setting
-    if (request.temperature !== undefined) {
+    if (typeof request.temperature === 'number') {
       body.temperature = request.temperature;
     }
     if (request.maxOutputTokens) {

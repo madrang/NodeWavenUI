@@ -163,8 +163,8 @@ function readChatEntry(value: unknown): ChatEntry | null {
     (Object.hasOwn(candidate, 'toolName') && typeof toolName !== 'string') ||
     (Object.hasOwn(candidate, 'mcpSession') && typeof mcpSession !== 'string') ||
     (Object.hasOwn(candidate, 'queued') && typeof queued !== 'boolean') ||
-    (toolCalls && toolCalls.some((call) => call === null)) ||
-    (images && images.some((image) => image === null))
+    (toolCalls && toolCalls.some((call) => !call)) ||
+    (images && images.some((image) => !image))
   ) {
     return null;
   }
@@ -417,8 +417,7 @@ export class ChatSessionStore {
    * copied record cannot move a session elsewhere. */
   private async readRecord(name: string, id: string): Promise<SessionRecord | null> {
     const text = await readTextFile(joinPath(this.chatsPath, name));
-    // eslint-disable-next-line local/prefer-truthiness -- an empty session file is present but invalid, it must reach the read warning
-    if (text === null) {
+    if (typeof text !== 'string') {
       log.worker.warning(`the chat session file "${name}" could not be read. It is ignored.`);
       return null;
     }

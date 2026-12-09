@@ -348,7 +348,7 @@ function recordOf(deps: TaskToolDeps, id: string): TaskRecord {
 
 /** Runs the name action: the patch-group naming surface of the chat. */
 async function runName(deps: TaskToolDeps, args: Record<string, unknown>): Promise<AgentToolOutput> {
-  const amend = args['amend'] === true;
+  const amend = typeof args['amend'] === 'boolean' && args['amend'];
   return { text: await deps.setTaskName(optionalString(args, 'title'), optionalString(args, 'description'), amend) };
 }
 

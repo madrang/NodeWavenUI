@@ -194,7 +194,8 @@ function isStorageSetup(value: unknown): value is StorageSetup {
   }
   const fields = value.fields;
   const fieldsValid =
-    fields === undefined || (Array.isArray(fields) && fields.every((field) => isPluginFieldDefinition(field)));
+    typeof fields === 'undefined' ||
+    (Array.isArray(fields) && fields.every((field) => isPluginFieldDefinition(field)));
   return (
     typeof value.id === 'string' &&
     value.id.length > 0 &&
@@ -203,7 +204,7 @@ function isStorageSetup(value: unknown): value is StorageSetup {
     typeof value.needsPassword === 'boolean' &&
     typeof value.readConfiguration === 'function' &&
     typeof value.open === 'function' &&
-    (value.legacy === undefined || typeof value.legacy === 'boolean') &&
+    (typeof value.legacy === 'undefined' || typeof value.legacy === 'boolean') &&
     fieldsValid
   );
 }
@@ -465,7 +466,7 @@ export class PluginManager implements PluginRegistry {
 
   /** Lists every registered storage setup that a new workspace may pick, in registration order. */
   listStorageSetups(): readonly StorageSetup[] {
-    return [...this.storageSetups.values()].filter((setup) => setup.legacy !== true);
+    return [...this.storageSetups.values()].filter((setup) => !setup.legacy);
   }
 
   /**

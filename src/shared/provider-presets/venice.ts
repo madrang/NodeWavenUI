@@ -8,7 +8,50 @@
 
 import { asRecord } from '../records.js';
 import { nextCycleStart, type ProviderPlan, type ProviderUsage, type UsageWindow } from '../provider-usage.js';
-import type { ProviderPreset, ProviderUsageSource } from './index.js';
+import type { ProviderCatalogModel, ProviderModelsSource, ProviderPreset, ProviderUsageSource } from './index.js';
+
+/** Reads a positive integer token limit from an untyped field, or undefined when absent or invalid. */
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * Reads the live text models list of Venice (`GET /models`). Each entry holds `model_spec` with
+ * `availableContextTokens` (and top-level `context_length`), `maxCompletionTokens`, `name`,
+ * `offline`, and `capabilities.supportsVision`. Non-text models drop out. Null on another body shape.
+ */
+function readVeniceModels(body: unknown): readonly ProviderCatalogModel[] | null {
+  const rows = asRecord(body)?.data;
+  if (!Array.isArray(rows)) {
+    return null;
+  }
+  const models: ProviderCatalogModel[] = [];
+  for (const row of rows) {
+    const item = asRecord(row);
+    if (!item || typeof item.id !== 'string' || item.id.length === 0) {
+      continue;
+    }
+    if (typeof item.type === 'string' && item.type !== 'text') {
+      continue;
+    }
+    const spec = asRecord(item.model_spec);
+    const capabilities = asRecord(spec?.capabilities);
+    const contextWindow = positiveInteger(spec?.availableContextTokens) ?? positiveInteger(item.context_length);
+    const maxCompletionTokens = positiveInteger(spec?.maxCompletionTokens);
+    const name = typeof spec?.name === 'string' && spec.name.length > 0 ? spec.name : undefined;
+    models.push({
+      id: item.id,
+      ...(name ? { name } : {}),
+      vision: Boolean(capabilities?.supportsVision),
+      ...(contextWindow ? { contextWindow } : {}),
+      ...(maxCompletionTokens ? { maxCompletionTokens } : {}),
+      ...(spec?.offline ? { offline: true } : {}),
+    });
+  }
+  // The ids sort in plain character order, so the list reads the same on every locale.
+  models.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  return models;
+}
 
 /**
  * Reads the rate-limits answer of Venice. The balance rides under `data.balances.BUNDLED_CREDITS`
@@ -29,7 +72,8 @@ function readVeniceUsage(body: unknown, plan: ProviderPlan | undefined, now: num
   } else {
     window = { label: 'balance', limit: null, remaining, resetsAt: null };
   }
-  return { windows: [window], permitted: data?.accessPermitted !== false };
+  const permitted = typeof data?.accessPermitted === 'boolean' ? data.accessPermitted : true;
+  return { windows: [window], permitted };
 }
 
 const VENICE_USAGE: ProviderUsageSource = {
@@ -38,9 +82,16 @@ const VENICE_USAGE: ProviderUsageSource = {
   needsCycle: true,
 };
 
+const VENICE_MODELS: ProviderModelsSource = {
+  url: (baseUrl) => `${baseUrl.replace(/\/+$/, '')}/models`,
+  public: true,
+  read: readVeniceModels,
+};
+
 export const VENICE_PRESET: ProviderPreset = {
   id: 'venice',
   label: 'Venice.AI',
   baseUrl: 'https://api.venice.ai/api/v1',
   usage: VENICE_USAGE,
+  models: VENICE_MODELS,
 };

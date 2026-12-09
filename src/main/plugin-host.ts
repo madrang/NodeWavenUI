@@ -31,7 +31,8 @@ function hasDescriptorShape(
   const descriptor = value as Record<string, unknown>;
   const platforms = descriptor.platforms;
   const platformsValid =
-    platforms === undefined || (Array.isArray(platforms) && platforms.every((platform) => typeof platform === 'string'));
+    typeof platforms === 'undefined' ||
+    (Array.isArray(platforms) && platforms.every((platform) => typeof platform === 'string'));
   return (
     typeof descriptor.id === 'string' &&
     descriptor.id.length > 0 &&

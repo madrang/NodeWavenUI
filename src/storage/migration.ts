@@ -26,8 +26,7 @@ export async function copyStorageValues(source: StorageBackend, target: StorageB
   const copiedKeys: string[] = [];
   for (const key of keys) {
     const value = await source.get(key);
-    // eslint-disable-next-line local/prefer-truthiness -- an empty value is real stored data, only null means absent
-    if (value === null) {
+    if (typeof value !== 'string') {
       continue;
     }
     await target.set(key, value);

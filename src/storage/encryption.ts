@@ -85,7 +85,7 @@ const SUITE_LABELS: Record<EncryptionSuiteId, string> = {
  * @returns The suites with their labels and availability.
  */
 export function listEncryptionSuites(): readonly EncryptionSuiteOption[] {
-  const nodeAvailable = nodeCrypto() !== null;
+  const nodeAvailable = Boolean(nodeCrypto());
   return (Object.keys(SUITE_LABELS) as EncryptionSuiteId[]).map((id) => ({
     id,
     label: SUITE_LABELS[id],
@@ -408,8 +408,8 @@ export function decodeKdf(value: string): KdfParameters | null {
     }
     const scryptRecord = record.scrypt;
     const scryptOk =
+      scryptRecord &&
       typeof scryptRecord === 'object' &&
-      scryptRecord !== null &&
       typeof (scryptRecord as Record<string, unknown>).N === 'number' &&
       typeof (scryptRecord as Record<string, unknown>).r === 'number' &&
       typeof (scryptRecord as Record<string, unknown>).p === 'number';

@@ -78,7 +78,7 @@ async function requirePermission(caller: Caller, command: string): Promise<void>
       target: { kind: 'command', command },
       description: `command ${command}`,
       source: caller.source ?? null,
-      preauthorized: caller.preauthorized === true,
+      preauthorized: Boolean(caller.preauthorized),
     });
   } catch (error) {
     throw error instanceof Error ? error : new Error(`Permission denied: "${caller.principal}" may not run commands.`);
@@ -213,8 +213,7 @@ async function readOutput(id: number, waitMs: number): Promise<string> {
   const read = (): string => {
     const chunk = record.output.slice(record.readCursor);
     record.readCursor = record.output.length;
-    // eslint-disable-next-line local/prefer-truthiness -- zero is a real exit code, only null means none
-    const head = `state: ${record.state}${record.exitCode !== null ? `, exit code ${record.exitCode}` : ''}`;
+    const head = `state: ${record.state}${typeof record.exitCode === 'number' ? `, exit code ${record.exitCode}` : ''}`;
     return chunk.length === 0 ? `${head}\nno new output` : `${head}\n${chunk}`;
   };
   if (record.output.length > record.readCursor || record.state === 'exited' || !waitMs) {

@@ -281,8 +281,7 @@ async function runRead(deps: FileToolDeps, path: string, args: Record<string, un
   }
   await checkRead(deps, path, `file ${path}`);
   const text = await readVirtualText(deps, path);
-  // eslint-disable-next-line local/prefer-truthiness -- an empty file reads as an empty string, only a failed read throws
-  if (text === null) {
+  if (typeof text !== 'string') {
     throw new Error(`The file ${path} does not read. It may not exist.`);
   }
   readsOf(deps.chatId).add(path);
@@ -442,7 +441,7 @@ function createWriteTool(deps: FileToolDeps): AgentTool {
       if (!rule && isWorkspaceConfigPath(path, root)) {
         throw new Error(`The path ${path} holds workspace configuration, so the agent never changes it. Add a known path rule to open it.`);
       }
-      const exists = (await statPath(path)) !== null;
+      const exists = Boolean(await statPath(path));
       if (exists && !readsOf(deps.chatId).has(path)) {
         throw new Error(
           `The chat never read ${path}. Read it with the files tool first, so the change builds on the real content. A new file needs no read.`,

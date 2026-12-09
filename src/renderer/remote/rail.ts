@@ -362,7 +362,7 @@ function taskEvent(task: RailTask): RailEvent {
 /** Reads the pill of one job: the record of its latest fire waits for the user, the job waits its
  * next fire, or the job paused or ended. */
 function jobPill(job: RailJob, waits: boolean): { readonly tone: RailTone; readonly status: string } {
-  const live = job.enabled && job.nextRunAt !== null;
+  const live = job.enabled && job.nextRunAt;
   if (waits) {
     return { tone: 'waiting', status: 'To review' };
   }
@@ -493,7 +493,7 @@ export class PhoneRail {
 
   /** True while the drawer shows a panel. */
   isOpen(): boolean {
-    return this.activeTab !== null;
+    return Boolean(this.activeTab);
   }
 
   /** Shows one rail section in the drawer, and slides the drawer in. The tree root loads on the
@@ -706,7 +706,7 @@ export class PhoneRail {
       const record = last?.taskId ? tasks.get(last.taskId) : undefined;
       // A review and a question of a session both wait for the user.
       const waits = record?.status === 'review' || record?.status === 'blocked';
-      const live = job.enabled && job.nextRunAt !== null;
+      const live = job.enabled && job.nextRunAt;
       const chips: RailChip[] = [];
       if (job.lastError) {
         chips.push({ text: 'Failed', tone: 'failed', title: 'last fire failed' });

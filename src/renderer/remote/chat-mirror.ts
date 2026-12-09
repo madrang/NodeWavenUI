@@ -44,6 +44,10 @@ export interface MirrorChat {
   /** The provider account and the model the chat bound on its first message, when it sent one. */
   boundProviderId?: string;
   boundModel?: string;
+  /** The context tokens of the last request, when the provider reported usage. */
+  contextTokens?: number;
+  /** The output tokens of the whole chat, summed over the requests the provider reported. */
+  outputTokens?: number;
 }
 
 /** One chat state change the views render from. */
@@ -101,7 +105,16 @@ function isMeta(value: CoreChatMeta): boolean {
  * a whole chat. */
 type MetaFields = Pick<
   CoreChatMeta,
-  'title' | 'revision' | 'deltaSeq' | 'running' | 'systemPrompt' | 'waitingTaskId' | 'boundProviderId' | 'boundModel'
+  'title' |
+    'revision' |
+    'deltaSeq' |
+    'running' |
+    'systemPrompt' |
+    'waitingTaskId' |
+    'boundProviderId' |
+    'boundModel' |
+    'contextTokens' |
+    'outputTokens'
 >;
 
 /** Copies the state of one chat onto its mirror, the entries aside. */
@@ -129,6 +142,17 @@ function applyMeta(chat: MirrorChat, meta: MetaFields): void {
     chat.boundModel = meta.boundModel;
   } else {
     delete chat.boundModel;
+  }
+  // Zero tokens is a real count, so only a missing number clears the usage.
+  if (typeof meta.contextTokens === 'number') {
+    chat.contextTokens = meta.contextTokens;
+  } else {
+    delete chat.contextTokens;
+  }
+  if (typeof meta.outputTokens === 'number') {
+    chat.outputTokens = meta.outputTokens;
+  } else {
+    delete chat.outputTokens;
   }
 }
 

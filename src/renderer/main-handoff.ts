@@ -58,9 +58,9 @@ export function isMainHandoffPayload(value: unknown): value is MainHandoffPayloa
   return (
     isWorkspaceDirectory(candidate.directory) &&
     isWorkspaceSettings(candidate.settings) &&
-    (candidate.password === null || typeof candidate.password === 'string') &&
+    ((typeof candidate.password === 'object' && !candidate.password) || typeof candidate.password === 'string') &&
     isKnownFrameMode(candidate.frameMode) &&
-    (candidate.dataVersion === undefined || typeof candidate.dataVersion === 'string') &&
-    (candidate.stampVersion === undefined || typeof candidate.stampVersion === 'string')
+    (typeof candidate.dataVersion === 'undefined' || typeof candidate.dataVersion === 'string') &&
+    (typeof candidate.stampVersion === 'undefined' || typeof candidate.stampVersion === 'string')
   );
 }

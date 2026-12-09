@@ -24,6 +24,7 @@ import {
 } from './jobs.js';
 import { readSystemPromptIds } from './system-prompts.js';
 import type { BreakerView } from './circuit-breaker.js';
+import type { ProviderCatalogModel } from './provider-presets/index.js';
 import type { ProviderHold, UsageWindow } from './provider-usage.js';
 
 /** One request a surface sends to the core. The id ties the reply to the request. */
@@ -124,6 +125,7 @@ export const CORE_REQUEST_CHANNELS = [
   'job.setEnabled',
   'job.remove',
   'provider.states',
+  'provider.models',
 ] as const;
 
 /** One request channel of the contract. */
@@ -470,8 +472,12 @@ export interface CoreChatPicks {
 export interface CoreConnectionAccount {
   readonly id: string;
   readonly label: string;
-  /** The models of the account, each with its display label. */
-  readonly models: readonly { readonly id: string; readonly label: string }[];
+  /** The models of the account, each with its display label and optional context window size. */
+  readonly models: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly contextWindow?: number;
+  }[];
 }
 
 /** The connection menu of a workspace: the accounts a first send picks from, and the defaults. */
@@ -671,6 +677,38 @@ export interface CoreProviderStates {
   readonly states: readonly CoreProviderState[];
 }
 
+/** The live model catalog of one provider account, as the worker core fetched it. */
+export interface CoreProviderModels {
+  readonly models: readonly ProviderCatalogModel[];
+  /** When the catalog last loaded, in epoch milliseconds. Null when no fetch succeeded. */
+  readonly fetchedAt: number | null;
+  /** The message of the last failed fetch. Null when the last fetch succeeded or none ran. */
+  readonly error: string | null;
+}
+
+/** How long one model catalog stays fresh on every surface, in milliseconds. Past it, the next read
+ * of a surface fetches the catalog again. */
+export const PROVIDER_CATALOG_TTL_MS = 60 * 60_000;
+
+/** True while one copy of a catalog serves a surface without a new request: the copy holds a good
+ * read that is younger than the TTL. */
+export function isProviderCatalogFresh(catalog: CoreProviderModels, now: number): boolean {
+  return !catalog.error && typeof catalog.fetchedAt === 'number' && now - catalog.fetchedAt < PROVIDER_CATALOG_TTL_MS;
+}
+
+/** Reads one `provider.models` payload: the account id and an optional force-refresh flag. */
+export function readProviderModelsPayload(
+  value: unknown,
+): { readonly accountId: string; readonly refresh: boolean } | null {
+  if (!isRecord(value) || typeof value.accountId !== 'string' || value.accountId.length === 0) {
+    return null;
+  }
+  if (Object.hasOwn(value, 'refresh') && typeof value.refresh !== 'boolean') {
+    return null;
+  }
+  return { accountId: value.accountId, refresh: Boolean(value.refresh) };
+}
+
 /**
  * Reads one `settings.get` or `settings.delete` payload.
  *
@@ -841,7 +879,8 @@ export function readChatEditPayload(value: unknown): CoreChatEdit | null {
     return null;
   }
   // A missing index marks a fork draft, so only a present index needs the integer shape.
-  const indexValid = value.index === undefined || (typeof value.index === 'number' && Number.isInteger(value.index));
+  const indexValid =
+    typeof value.index === 'undefined' || (typeof value.index === 'number' && Number.isInteger(value.index));
   if (!indexValid) {
     return null;
   }
@@ -907,7 +946,12 @@ export function readChatThinkingPayload(
   }
   const level = value.level;
   // A missing level clears the pin, so only a present level needs one of the three values.
-  const levelValid = level === undefined || level === null || level === 'low' || level === 'medium' || level === 'high';
+  const levelValid =
+    typeof level === 'undefined' ||
+    (typeof level === 'object' && !level) ||
+    level === 'low' ||
+    level === 'medium' ||
+    level === 'high';
   if (!levelValid) {
     return null;
   }

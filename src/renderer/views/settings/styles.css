@@ -357,8 +357,8 @@
 
 .provider-model {
   display: grid;
-  /* The columns fix the pill lanes, so the Vision and Use columns stay aligned across rows. */
-  grid-template-columns: minmax(0, 1fr) 64px 64px 26px;
+  /* The columns fix the context, Vision, and Use lanes so every model row stays aligned. */
+  grid-template-columns: minmax(0, 1fr) 80px 64px 64px 26px;
   gap: 8px;
   align-items: center;
 }
@@ -370,12 +370,59 @@
   white-space: nowrap;
 }
 
+.model-context-input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-context-badge {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-vision-badge {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 64px;
+  padding: 2px 10px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  white-space: nowrap;
+  box-sizing: border-box;
+  cursor: default;
+}
+
+.model-vision-badge[data-enabled='true'] {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: var(--on-accent);
+}
+
 .provider-add-model {
   display: grid;
-  /* The same lanes as the model rows, with the last column spanning Use and ×, so the Vision pill lands in the Vision lane. */
-  grid-template-columns: minmax(0, 1fr) 64px 98px;
+  /* The same lanes as the model rows, with the last column spanning Use and ×, so Context and Vision stay aligned. */
+  grid-template-columns: minmax(0, 1fr) 80px 64px 98px;
   gap: 8px;
   align-items: center;
+}
+
+.provider-add-model.catalog-add {
+  grid-template-columns: minmax(0, 1fr) 72px 98px;
+}
+
+.model-refresh-button {
+  white-space: nowrap;
 }
 
 /* The remote control section: the config row spreads its fields, the credential rows keep one

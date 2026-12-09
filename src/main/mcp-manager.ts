@@ -213,8 +213,7 @@ export class McpClientManager {
   private handleServerNotification(record: ServerRecord, method: string, params: unknown): void {
     const source = `mcp ${record.endpoint.label}`;
     this.sink.dispatch(method, params, source);
-    // eslint-disable-next-line local/prefer-truthiness -- a null params value still renders, only its absence drops
-    this.sink.notify(`[${source}] ${method}${params !== undefined ? ` ${JSON.stringify(params)}` : ''}`);
+    this.sink.notify(`[${source}] ${method}${typeof params !== 'undefined' ? ` ${JSON.stringify(params)}` : ''}`);
     if (!record.client) {
       return;
     }
@@ -478,7 +477,7 @@ export class McpClientManager {
 }
 
 function isServerRecord(value: ServerRecord | null): value is ServerRecord {
-  return value !== null;
+  return Boolean(value);
 }
 
 function asArgs(value: unknown): Record<string, unknown> {

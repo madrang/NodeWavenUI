@@ -128,7 +128,7 @@ export function taskOpenGoals(task: TaskRecord): readonly TaskGoal[] {
 export function taskWaitsOnCard(task: TaskRecord, requests: readonly { readonly source: string | null }[]): boolean {
   return (
     task.status === 'running' &&
-    task.sessionChatId !== null &&
+    typeof task.sessionChatId === 'number' &&
     requests.some((request) => chatIdOfAgentSource(request.source) === task.sessionChatId)
   );
 }
@@ -438,8 +438,8 @@ export function taskAskLimit(task: TaskRecord, workspaceDefault: number | null):
  * @returns The action names.
  */
 export function taskActionsFor(task: TaskRecord, chatId: number | null): readonly string[] {
-  const session = chatId !== null && task.sessionChatId === chatId;
-  const origin = chatId !== null && task.originChatId === chatId;
+  const session = typeof chatId === 'number' && task.sessionChatId === chatId;
+  const origin = typeof chatId === 'number' && task.originChatId === chatId;
   const owns = session || origin;
   const live = taskIsLive(task.status);
   const actions: string[] = ['read', 'wait'];
@@ -540,7 +540,7 @@ function isTaskConnectionList(value: unknown): value is TaskConnection[] {
     Array.isArray(value) &&
     value.every(
       (item) =>
-        typeof item === 'object' && item !== null &&
+        item && typeof item === 'object' &&
         typeof (item as Record<string, unknown>).providerId === 'string' &&
         typeof (item as Record<string, unknown>).model === 'string',
     )

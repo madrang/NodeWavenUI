@@ -58,7 +58,7 @@ export interface PatchNotice {
 
 /** Reads one record shape guard: every field keeps its type, or the record drops. */
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return Boolean(value) && typeof value === 'object';
 }
 
 /** Checks that a value is one patch state. */
@@ -127,8 +127,7 @@ export class PatchStore {
         continue;
       }
       const text = await readTextFile(joinPath(this.root, name));
-      // eslint-disable-next-line local/prefer-truthiness -- an empty record file reads as an empty string, only a failed read skips
-      if (text === null) {
+      if (typeof text !== 'string') {
         continue;
       }
       let value: unknown;
@@ -421,13 +420,11 @@ export class PatchStore {
     // A creation patch builds on an absent file, so a missing path reads as empty text.
     const present = await statPath(record.path);
     const live = present ? await readTextFile(record.path) : '';
-    // eslint-disable-next-line local/prefer-truthiness -- an empty file reads as an empty string, only a failed read conflicts
-    if (live === null) {
+    if (typeof live !== 'string') {
       return this.markConflicted(record, 'The file no longer reads.');
     }
     const merged = applyPatch(live, record.patch, { fuzzFactor: 2 });
-    // eslint-disable-next-line local/prefer-truthiness -- an empty merged file is a valid apply, only the false return conflicts
-    if (merged === false) {
+    if (typeof merged !== 'string') {
       return this.markConflicted(record, 'The file drifted under the patch, so it no longer applies.');
     }
     await writeTextFile(record.path, merged);
@@ -505,7 +502,7 @@ export class PatchStore {
       await removePath(joinPath(this.root, `patch-${id}.json`));
     }
     const stillReferenced = new Set(
-      [...this.patches.values()].map((record) => record.taskId).filter((taskId): taskId is number => taskId !== null),
+      [...this.patches.values()].map((record) => record.taskId).filter((taskId): taskId is number => typeof taskId === 'number'),
     );
     for (const task of this.tasks.values()) {
       if (task.closedAt && !stillReferenced.has(task.id)) {

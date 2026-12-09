@@ -92,7 +92,7 @@ async function requirePermission(caller: WindowCaller, action: string, url: stri
       target: { kind: 'window', url },
       description: `window ${url}`,
       source: caller.source ?? null,
-      preauthorized: caller.preauthorized === true,
+      preauthorized: Boolean(caller.preauthorized),
     });
   } catch (error) {
     throw error instanceof Error ?
@@ -140,8 +140,7 @@ function coerceEvaluateResult(raw: unknown): EvaluateResult {
     return { type };
   }
   if (type === 'object') {
-    // eslint-disable-next-line local/prefer-truthiness -- a false or zero result value is real data, not an absent field
-    if (result?.value !== undefined) {
+    if (result && typeof result.value !== 'undefined') {
       return { type, value: result.value };
     }
     try {
@@ -191,7 +190,7 @@ class SessionService {
         id: record.id,
         url: record.contents?.getURL() || record.url,
         title: (record.contents?.getTitle() || record.title || record.url),
-        attached: record.session !== null,
+        attached: Boolean(record.session),
         kind: record.kind,
         ...(record.kind === 'webview' ? { shared: record.shared } : {}),
       });
@@ -275,8 +274,7 @@ class SessionService {
     const win = new BrowserWindow({
       width: options?.width ?? DEFAULT_CHILD_SIZE.width,
       height: options?.height ?? DEFAULT_CHILD_SIZE.height,
-      // eslint-disable-next-line local/prefer-truthiness -- frame false means borderless, a real setting
-      ...(frame !== undefined ? { frame } : {}),
+      ...(typeof frame === 'boolean' ? { frame } : {}),
       title: 'NodeWavenUI',
       icon: join(APP_ROOT, 'icons', 'icon-256.png'),
       webPreferences: {

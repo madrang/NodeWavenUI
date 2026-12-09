@@ -216,7 +216,7 @@ function patchEvent(record: PatchRecord, task: { readonly title: string } | unde
 /** Reads the pill of one job: the record of its latest fire waits for the user, the job waits its
  * next fire, or the job paused or ended. */
 function jobPill(job: JobRecord, waits: boolean): { readonly tone: RailTone; readonly status: string } {
-  const live = job.enabled && job.nextRunAt !== null;
+  const live = job.enabled && job.nextRunAt;
   const key = waits ? 'jobStateReview' : !job.enabled ? 'jobStatePaused' : live ? 'jobStateScheduled' : 'jobStateEnded';
   return { tone: waits ? 'waiting' : live ? 'active' : 'quiet', status: translateMessage('tasks', key) };
 }
@@ -741,7 +741,7 @@ export class AppRail {
       const record = this.deps.taskStore ? jobLatestRecord(job, this.deps.taskStore) : null;
       // A review and a question of a session both wait for the user.
       const waits = record?.status === 'review' || record?.status === 'blocked';
-      const live = job.enabled && job.nextRunAt !== null;
+      const live = job.enabled && job.nextRunAt;
       const chips: RailChip[] = [];
       if (job.lastError) {
         chips.push({

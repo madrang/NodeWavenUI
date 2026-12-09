@@ -104,7 +104,7 @@ function sameReading(left: UsageEntry | undefined, right: UsageEntry): boolean {
  */
 function failureSpeaksForAccount(error: unknown): boolean {
   const status = error instanceof ProviderError ? error.status : undefined;
-  return status === undefined || !(status >= 400 && status < 500) || CLIENT_RETRY_STATUSES.includes(status);
+  return typeof status !== 'number' || !(status >= 400 && status < 500) || CLIENT_RETRY_STATUSES.includes(status);
 }
 
 /**

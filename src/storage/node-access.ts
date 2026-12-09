@@ -90,6 +90,6 @@ export function bridgeJsonFileFs(): JsonFileFs | null {
     read: (path) => fs.readText(path),
     write: (path, text) => fs.writeText(path, text),
     rename: (from, to) => fs.rename(from, to),
-    exists: async (path) => (await fs.stat(path)) !== null,
+    exists: async (path) => Boolean(await fs.stat(path)),
   };
 }

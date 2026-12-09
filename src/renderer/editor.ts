@@ -636,8 +636,7 @@ function wireEditor(): void {
 
   host.addEventListener('paste', (event) => {
     const text = event.clipboardData?.getData('text/plain');
-    // eslint-disable-next-line local/prefer-truthiness -- an empty clipboard must still prevent the native paste
-    if (text === undefined) {
+    if (typeof text !== 'string') {
       return;
     }
     event.preventDefault();

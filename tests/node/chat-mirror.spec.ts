@@ -151,4 +151,42 @@ describe('the phone chat mirror', () => {
     expect(mirror.list()).to.have.lengthOf(1);
     expect(changes).to.deep.equal([{ kind: 'chat', chatId: 2 }]);
   });
+
+  it('carries the token usage of a chat: a whole chat and a meta event set the counts, zero is a count, and an absent count clears', async () => {
+    const mirror = new ChatMirror(async () => [session({ contextTokens: 12_000 })], () => undefined);
+    await mirror.load();
+    const chat = mirror.byChatId(1);
+    if (!chat) {
+      throw new Error('The mirror holds no chat.');
+    }
+    expect(chat.contextTokens).to.equal(12_000);
+    expect(chat.outputTokens).to.equal(undefined);
+
+    /** One meta event of the chat at the next revision, carrying the fields a case names. */
+    const meta = (fields: Record<string, unknown>): Record<string, unknown> => ({
+      kind: 'meta',
+      chat: {
+        id: 1,
+        fileId: 'file-1',
+        title: 'Chat 1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        running: false,
+        revision: chat.revision + 1,
+        deltaSeq: chat.deltaSeq,
+        ...fields,
+      },
+    });
+    const cases: readonly {
+      readonly fields: Record<string, unknown>;
+      readonly reads: { readonly contextTokens: number | undefined; readonly outputTokens: number | undefined };
+    }[] = [
+      { fields: { contextTokens: 0, outputTokens: 340 }, reads: { contextTokens: 0, outputTokens: 340 } },
+      { fields: { contextTokens: 24_500 }, reads: { contextTokens: 24_500, outputTokens: undefined } },
+      { fields: {}, reads: { contextTokens: undefined, outputTokens: undefined } },
+    ];
+    for (const item of cases) {
+      mirror.readAndReceive(meta(item.fields));
+      expect({ contextTokens: chat.contextTokens, outputTokens: chat.outputTokens }).to.deep.equal(item.reads);
+    }
+  });
 });

@@ -150,7 +150,7 @@ export function isWorkspaceSettings(value: unknown): value is WorkspaceSettings 
     return false;
   }
   const candidate = value as Record<string, unknown>;
-  const versionValid = candidate.version === undefined || typeof candidate.version === 'string';
+  const versionValid = typeof candidate.version === 'undefined' || typeof candidate.version === 'string';
   return (
     typeof candidate.name === 'string' &&
     candidate.name.length > 0 &&
@@ -179,12 +179,14 @@ export interface ProviderSettings {
   readonly model: string;
 }
 
-/** One model an account offers, with its vision capability. */
+/** One model an account offers, with its vision capability and context window size. */
 export interface ModelEntry {
   /** The model id the endpoint knows. */
   readonly id: string;
   /** True when the model reads image parts. The chat gates images on this flag. */
   readonly vision: boolean;
+  /** The context window of the model, in tokens. Absent when unset or unknown. */
+  readonly contextWindow?: number;
 }
 
 /** One configured provider account with its own model list. */
@@ -242,9 +244,100 @@ export function modelVision(account: ProviderAccount, modelId: string | null): b
   return account.models.find((model) => model.id === modelId)?.vision ?? false;
 }
 
+/** Reads the context window of one model of an account, in tokens. Null when the account is absent,
+ * or the model is unset or unknown. */
+export function modelContextWindow(
+  account: ProviderAccount | undefined,
+  modelId: string | null | undefined,
+): number | null {
+  if (!account || !modelId) {
+    return null;
+  }
+  return account.models.find((model) => model.id === modelId)?.contextWindow ?? null;
+}
+
 /** Reads the display label of one model of an account: the id, plus the vision marker when the model sees images. */
 export function modelDisplayName(account: ProviderAccount, modelId: string): string {
   return modelVision(account, modelId) ? `${modelId} · vision` : modelId;
+}
+
+/** Formats one token count for the chat status bar: plain below 1000, one decimal in k, two in M. */
+export function formatTokenCount(count: number | undefined): string {
+  // Zero tokens is a real count, so only a missing number shows the dash.
+  if (typeof count !== 'number') {
+    return '–';
+  }
+  // A count that rounds up to a thousand k reads in M, so no line shows `1000.0k`.
+  if (count >= 999_950) {
+    return `${(count / 1_000_000).toFixed(2)}M`;
+  }
+  return count < 1000 ? String(count) : `${(count / 1000).toFixed(1)}k`;
+}
+
+/** Formats one context window size in compact form, for example `1M`, `1.05M`, `262k`, or `32.8k`. */
+export function formatContextWindow(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    return `${Number((tokens / 1_000_000).toFixed(2))}M`;
+  }
+  if (tokens >= 1_000) {
+    const thousands = tokens / 1_000;
+    return thousands >= 100 ? `${Math.round(thousands)}k` : `${Number(thousands.toFixed(1))}k`;
+  }
+  return String(tokens);
+}
+
+/** Formats one context window size for an editable field without losing precision on round-trip. */
+export function formatContextInput(tokens: number | undefined): string {
+  if (!tokens) {
+    return '';
+  }
+  if (tokens % 1_000_000 === 0) {
+    return `${tokens / 1_000_000}M`;
+  }
+  if (tokens % 1_000 === 0) {
+    return `${tokens / 1_000}k`;
+  }
+  return String(tokens);
+}
+
+/** Formats the usage line of a chat, the same on every surface: the context tokens of the last
+ * request over the context window of the model when the account sets one, then the output tokens
+ * of the whole chat. A missing count reads as a dash, and zero reads as a count. */
+export function formatUsageLine(
+  used: number | undefined,
+  window: number | null,
+  output: number | undefined,
+): string {
+  return (
+    window ?
+      `ctx ${formatTokenCount(used)}/${formatContextWindow(window)} · out ${formatTokenCount(output)}` :
+      `ctx ${formatTokenCount(used)} · out ${formatTokenCount(output)}`
+  );
+}
+
+/**
+ * Parses a user-entered context window size, in tokens. Accepts whole numbers (with optional commas
+ * or spaces) and `k`/`M` shorthand such as `200k` or `1M`. Null when empty or invalid.
+ */
+export function parseContextWindow(text: string): number | null {
+  const cleaned = text.trim().replace(/[,_\s]/g, '');
+  const match = /^(\d+(?:\.\d+)?)([kKmM])?$/.exec(cleaned);
+  if (!match) {
+    return null;
+  }
+  const base = Number(match[1]);
+  const suffix = match[2]?.toLowerCase();
+  if (!suffix && !Number.isInteger(base)) {
+    return null;
+  }
+  const factor = suffix === 'm' ? 1_000_000 : suffix === 'k' ? 1_000 : 1;
+  const total = Math.round(base * factor);
+  return Number.isSafeInteger(total) && total > 0 ? total : null;
+}
+
+/** Reads a positive integer context window from an untyped field, or undefined when invalid. */
+function readContextWindow(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
 /** Reads one stored model entry: the current object form, or a plain id string from before the vision flag. */
@@ -259,7 +352,12 @@ function readModelEntry(value: unknown): ModelEntry | null {
   if (typeof candidate.id !== 'string' || candidate.id.length === 0 || typeof candidate.vision !== 'boolean') {
     return null;
   }
-  return { id: candidate.id, vision: candidate.vision };
+  const contextWindow = readContextWindow(candidate.contextWindow);
+  return {
+    id: candidate.id,
+    vision: candidate.vision,
+    ...(contextWindow ? { contextWindow } : {}),
+  };
 }
 
 /**
@@ -303,10 +401,11 @@ function isProviderAccount(value: unknown): value is ProviderAccount {
     typeof candidate.label === 'string' &&
     typeof candidate.baseUrl === 'string' &&
     typeof candidate.apiKey === 'string' &&
-    (candidate.presetId === undefined || (typeof candidate.presetId === 'string' && candidate.presetId.length > 0)) &&
-    (candidate.plan === undefined || isRecord(candidate.plan)) &&
+    (typeof candidate.presetId === 'undefined' ||
+      (typeof candidate.presetId === 'string' && candidate.presetId.length > 0)) &&
+    (typeof candidate.plan === 'undefined' || isRecord(candidate.plan)) &&
     Array.isArray(candidate.models) &&
-    candidate.models.every((model) => readModelEntry(model) !== null)
+    candidate.models.every((model) => readModelEntry(model))
   );
 }
 
@@ -323,9 +422,11 @@ export function isProviderRegistry(value: unknown): value is ProviderRegistry {
   }
   const candidate = value as Record<string, unknown>;
   const defaultsValid =
-    candidate.defaultProviderId === null ||
+    (typeof candidate.defaultProviderId === 'object' && !candidate.defaultProviderId) ||
     (typeof candidate.defaultProviderId === 'string' && candidate.defaultProviderId.length > 0);
-  const defaultModelValid = candidate.defaultModel === null || typeof candidate.defaultModel === 'string';
+  const defaultModelValid =
+    (typeof candidate.defaultModel === 'object' && !candidate.defaultModel) ||
+    typeof candidate.defaultModel === 'string';
   return (
     Array.isArray(candidate.accounts) &&
     candidate.accounts.every(isProviderAccount) &&

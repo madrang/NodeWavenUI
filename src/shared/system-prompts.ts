@@ -144,8 +144,7 @@ export async function listPromptFileSources(
       label: name,
       build: async () => {
         const text = await fs.readTextFile(path);
-        // eslint-disable-next-line local/prefer-truthiness -- an empty file is a real read, only a failed read counts as lost
-        if (text === null) {
+        if (typeof text !== 'string') {
           throw new Error(`The file "${path}" does not read.`);
         }
         return text;

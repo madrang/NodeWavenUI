@@ -18,7 +18,7 @@ export function chatAgentSource(chatId: number): string {
 
 /** True when one source belongs to the chat agent, bare or scoped to one chat. */
 export function isChatAgentSource(source: string | null): boolean {
-  return source === CHAT_AGENT_SOURCE || (source !== null && source.startsWith(`${CHAT_AGENT_SOURCE}:`));
+  return source === CHAT_AGENT_SOURCE || (typeof source === 'string' && source.startsWith(`${CHAT_AGENT_SOURCE}:`));
 }
 
 /**
@@ -223,16 +223,16 @@ export function isPermissionRule(value: unknown): value is PermissionRule {
   return (
     typeof candidate['id'] === 'string' &&
     candidate['id'].length > 0 &&
-    (candidate['enabled'] === true || candidate['enabled'] === false) &&
+    typeof candidate['enabled'] === 'boolean' &&
     principalValid &&
     typeof candidate['resource'] === 'string' &&
     candidate['resource'].length > 0 &&
-    (candidate['urlPrefix'] === undefined || typeof candidate['urlPrefix'] === 'string') &&
-    (candidate['keyPrefix'] === undefined || typeof candidate['keyPrefix'] === 'string') &&
-    (candidate['pathPrefix'] === undefined || typeof candidate['pathPrefix'] === 'string') &&
+    (typeof candidate['urlPrefix'] === 'undefined' || typeof candidate['urlPrefix'] === 'string') &&
+    (typeof candidate['keyPrefix'] === 'undefined' || typeof candidate['keyPrefix'] === 'string') &&
+    (typeof candidate['pathPrefix'] === 'undefined' || typeof candidate['pathPrefix'] === 'string') &&
     actionsValid &&
     (effect === 'allow' || effect === 'deny') &&
-    (candidate['readOnly'] === undefined || typeof candidate['readOnly'] === 'boolean')
+    (typeof candidate['readOnly'] === 'undefined' || typeof candidate['readOnly'] === 'boolean')
   );
 }
 
@@ -275,14 +275,18 @@ function ruleMatchesTarget(
     if (rule.resource !== 'window') {
       return false;
     }
-    return rule.urlPrefix === undefined || target.url.startsWith(rule.urlPrefix);
+    return typeof rule.urlPrefix !== 'string' || target.url.startsWith(rule.urlPrefix);
   }
   if (target.kind === 'file') {
     if (rule.resource !== 'file') {
       return false;
     }
     // A path prefix stops at a separator, so a rule for /a/readme never covers /a/readme.secret.
-    return rule.pathPrefix === undefined || target.path === rule.pathPrefix || target.path.startsWith(`${rule.pathPrefix}/`);
+    return (
+      typeof rule.pathPrefix !== 'string' ||
+      target.path === rule.pathPrefix ||
+      target.path.startsWith(`${rule.pathPrefix}/`)
+    );
   }
   if (target.kind === 'command') {
     if (rule.resource !== 'command') {
@@ -290,7 +294,7 @@ function ruleMatchesTarget(
     }
     // A command rule matches the whole command line. A text prefix would let a later stage ride
     // on it, as `npm test; rm -rf ~` rides on `npm test`.
-    return rule.pathPrefix === undefined || target.command === rule.pathPrefix;
+    return typeof rule.pathPrefix !== 'string' || target.command === rule.pathPrefix;
   }
   if (target.kind === 'tool') {
     if (rule.resource !== 'tool') {
@@ -302,7 +306,7 @@ function ruleMatchesTarget(
   if (rule.resource !== 'storage' && rule.resource !== `storage:${target.storageId}`) {
     return false;
   }
-  return rule.keyPrefix === undefined || target.key.startsWith(rule.keyPrefix);
+  return typeof rule.keyPrefix !== 'string' || target.key.startsWith(rule.keyPrefix);
 }
 
 /**

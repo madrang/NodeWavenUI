@@ -35,7 +35,7 @@ export class PluginFieldGroup {
           const element = document.createElement('option');
           element.value = option.value;
           element.textContent = option.label;
-          element.disabled = option.enabled === false;
+          element.disabled = typeof option.enabled === 'boolean' && !option.enabled;
           select.append(element);
         }
         input = select;

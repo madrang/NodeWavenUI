@@ -26,7 +26,7 @@ if (Number.isInteger(rawLogLevel)) {
 const consoleLogFilter: PrintFilter = () => true;
 
 /** True when the console prints ANSI colors: `COLOR` forces the choice, otherwise the terminal decides. */
-const useColors = process.env.COLOR ? process.env.COLOR !== 'false' : process.stdout.isTTY === true;
+const useColors = process.env.COLOR ? process.env.COLOR !== 'false' : Boolean(process.stdout.isTTY);
 
 /** The ANSI color of one level. */
 function getColor(level: number): string {

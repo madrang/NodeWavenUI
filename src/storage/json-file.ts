@@ -151,8 +151,7 @@ export class JsonFileStorage implements StorageBackend {
         throw new StorageError(`The settings file "${this.path}" could not be read.`, { cause: error });
       }
     }
-    // eslint-disable-next-line local/prefer-truthiness -- an existing empty settings file is corruption, only a missing file starts fresh
-    if (contents === null) {
+    if (typeof contents !== 'string') {
       this.values = new Map();
       if (this.password) {
         const parameters = createKdfParameters(this.suiteId, this.iterations);
@@ -196,7 +195,7 @@ export class JsonFileStorage implements StorageBackend {
       throw new StorageError('The settings file carries an invalid shape.');
     }
     const record = parsed as Record<string, unknown>;
-    const encrypted = record['encrypted'] === true;
+    const encrypted = typeof record['encrypted'] === 'boolean' && record['encrypted'];
     if (encrypted) {
       const kdfText = record['kdf'];
       return {

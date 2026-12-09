@@ -48,16 +48,18 @@ export function isSharedStoragesRecord(value: unknown): value is SharedStoragesR
   if (!isAccess(candidate.settingsAccess) || !Array.isArray(candidate.storages)) {
     return false;
   }
-  return candidate.storages.every(
-    (entry) =>
-      typeof entry === 'object' &&
-      entry !== null &&
-      typeof (entry as Record<string, unknown>).id === 'string' &&
-      typeof (entry as Record<string, unknown>).setupId === 'string' &&
-      typeof (entry as Record<string, unknown>).label === 'string' &&
-      typeof (entry as Record<string, unknown>).uriId === 'string' &&
-      ((entry as Record<string, unknown>).password === null ||
-        typeof (entry as Record<string, unknown>).password === 'string') &&
-      isAccess((entry as Record<string, unknown>).access),
-  );
+  return candidate.storages.every((entry) => {
+    if (!entry || typeof entry !== 'object') {
+      return false;
+    }
+    const record = entry as Record<string, unknown>;
+    return (
+      typeof record.id === 'string' &&
+      typeof record.setupId === 'string' &&
+      typeof record.label === 'string' &&
+      typeof record.uriId === 'string' &&
+      ((typeof record.password === 'object' && !record.password) || typeof record.password === 'string') &&
+      isAccess(record.access)
+    );
+  });
 }

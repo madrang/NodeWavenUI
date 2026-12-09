@@ -20,6 +20,7 @@ export async function mountSettingsView(): Promise<void> {
   await Promise.all([
     loadTemplate('views/settings/template.html'),
     adoptStyles('views/settings/styles.css'),
+    adoptStyles('pick-list/styles.css'),
   ]).then(async ([template]) => {
     localizeHTML(template.content);
     pane.append(template.content);

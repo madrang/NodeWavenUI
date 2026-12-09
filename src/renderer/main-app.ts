@@ -14,7 +14,13 @@ import { AppRail } from './rail.js';
 import { installColumnResizers } from './chat-resizer.js';
 import { getWorkarea } from './workarea.js';
 import type { ProviderAccount, WorkspaceSettings } from '../shared/workspace.js';
-import { effectiveDefaultAccount, effectiveDefaultModel } from '../shared/workspace.js';
+import {
+  effectiveDefaultAccount,
+  effectiveDefaultModel,
+  formatUsageLine,
+  modelContextWindow,
+} from '../shared/workspace.js';
+import { currentLanguage } from './locale/index.js';
 import { readBridge } from '../shared/bridge.js';
 import type { CoreAgentToolInfo, CoreChatPicks } from '../shared/core-api.js';
 import type { TaskRecord } from '../shared/tasks.js';
@@ -79,13 +85,35 @@ function imageFilesOf(files: FileList | null): readonly File[] {
   return Array.from(files).filter((file) => file.type.startsWith('image/'));
 }
 
-/** Formats one token count for the status bar: plain below 1000, one decimal in k above. */
-function formatTokenCount(count: number | undefined): string {
-  // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real count, only absence shows the dash
-  if (count === undefined) {
-    return '–';
+/** Reads one token count with its thousands separated, for the tooltip of the usage. */
+function fullTokenCount(count: number): string {
+  return new Intl.NumberFormat(currentLanguage()).format(count);
+}
+
+/** The text and the tooltip of the usage line of the status bar: the context tokens of the last
+ * request over the context window of the model when the account sets one, and the output tokens
+ * of the whole chat. The text comes from `formatUsageLine`, which the phone page reads too. */
+function usageLine(used: number | undefined, window: number | null, output: number | undefined): {
+  readonly text: string;
+  readonly title: string;
+} {
+  const lines: string[] = [];
+  // Zero tokens is a real count, so only a missing number means no report.
+  if (typeof used !== 'number') {
+    lines.push('Context tokens of the last request: none reported yet.');
+  } else {
+    lines.push(`Context tokens of the last request: ${fullTokenCount(used)}.`);
+    if (window) {
+      const share = Math.floor((used / window) * 100);
+      lines.push(`The model window holds ${fullTokenCount(window)} tokens, ${share} % in use.`);
+    }
   }
-  return count < 1000 ? String(count) : `${(count / 1000).toFixed(1)}k`;
+  if (typeof output !== 'number') {
+    lines.push('Output tokens of the whole chat: none reported yet.');
+  } else {
+    lines.push(`Output tokens of the whole chat: ${fullTokenCount(output)}.`);
+  }
+  return { text: formatUsageLine(used, window, output), title: lines.join('\n') };
 }
 
 
@@ -580,7 +608,7 @@ export class MainApp implements McpSessionSink {
       // A chat tab holds the requests its own turn made. The bare source carries no owner, so it
       // shows in any chat tab rather than nowhere.
       const owner = chatIdOfAgentSource(request.source);
-      return owner === null || owner === chat?.id;
+      return typeof owner !== 'number' || owner === chat?.id;
     });
     // Keep already-mounted cards in place so concurrent permission pushes do not drop focus or an
     // explanation the user is typing beside Deny.
@@ -1177,8 +1205,6 @@ export class MainApp implements McpSessionSink {
     const registry = this.settingsView.registry;
     const usage = document.createElement('span');
     usage.className = 'chat-status-usage';
-    usage.title = 'Context tokens of the last request · output tokens of the whole chat';
-    usage.textContent = `ctx ${formatTokenCount(chat.contextTokens)} · out ${formatTokenCount(chat.outputTokens)}`;
     if (chat.boundProviderId) {
       const account = registry.accounts.find((candidate) => candidate.id === chat.boundProviderId);
       const providerLabel = document.createElement('span');
@@ -1188,6 +1214,9 @@ export class MainApp implements McpSessionSink {
       modelLabel.className = 'chat-status-label';
       modelLabel.textContent =
         account && chat.boundModel ? modelDisplayName(account, chat.boundModel) : (chat.boundModel ?? '–');
+      const line = usageLine(chat.contextTokens, modelContextWindow(account, chat.boundModel), chat.outputTokens);
+      usage.textContent = line.text;
+      usage.title = line.title;
       this.chatStatus.append(providerLabel, modelLabel, this.buildThinkingSelect(chat), usage);
       return;
     }
@@ -1195,6 +1224,9 @@ export class MainApp implements McpSessionSink {
       const empty = document.createElement('span');
       empty.className = 'chat-status-label';
       empty.textContent = 'No provider';
+      const line = usageLine(chat.contextTokens, null, chat.outputTokens);
+      usage.textContent = line.text;
+      usage.title = line.title;
       this.chatStatus.append(empty, this.buildThinkingSelect(chat), usage);
       return;
     }
@@ -1232,6 +1264,14 @@ export class MainApp implements McpSessionSink {
       }
     };
     renderModelOptions(selectedAccount);
+    // The usage line follows the pair the selects hold, so the window of the pick shows before the send.
+    // The account reads from the provider select on each change: the one the bar built with stays behind.
+    const renderUsage = (): void => {
+      const account = registry.accounts.find((candidate) => candidate.id === providerSelect.value);
+      const line = usageLine(chat.contextTokens, modelContextWindow(account, modelSelect.value), chat.outputTokens);
+      usage.textContent = line.text;
+      usage.title = line.title;
+    };
     providerSelect.addEventListener('change', () => {
       chat.pendingProviderId = providerSelect.value;
       delete chat.pendingModel;
@@ -1239,10 +1279,13 @@ export class MainApp implements McpSessionSink {
       if (next) {
         renderModelOptions(next);
       }
+      renderUsage();
     });
     modelSelect.addEventListener('change', () => {
       chat.pendingModel = modelSelect.value;
+      renderUsage();
     });
+    renderUsage();
     this.chatStatus.append(providerSelect, modelSelect, this.buildThinkingSelect(chat), usage);
   }
 

@@ -15,11 +15,14 @@ import {
   effectiveDefaultAccount,
   effectiveDefaultModel,
   emptyProviderRegistry,
+  formatContextInput,
+  formatContextWindow,
   isAbsolutePath,
+  parseContextWindow,
   readProviderPlan,
 } from '../shared/workspace.js';
 import { joinPath, statPath } from './file-system.js';
-import { PROVIDER_PRESETS, presetOfAccount } from '../shared/provider-presets/index.js';
+import { PROVIDER_PRESETS, presetOfAccount, type ProviderCatalogModel } from '../shared/provider-presets/index.js';
 import {
   RESERVE_PERCENT_DEFAULT,
   windowUnderReserve,
@@ -27,7 +30,14 @@ import {
   type UsageWindow,
 } from '../shared/provider-usage.js';
 import { readBridge, type NodeWavenBridge } from '../shared/bridge.js';
-import type { CoreAgentToolInfo, CoreUsageReading } from '../shared/core-api.js';
+import {
+  isProviderCatalogFresh,
+  type CoreAgentToolInfo,
+  type CoreProviderModels,
+  type CoreUsageReading,
+} from '../shared/core-api.js';
+import { isRecord } from '../shared/records.js';
+import { attachPickList, type PickListItem } from './pick-list/pick-list.js';
 import { agentToolRule } from '../shared/permissions.js';
 import type { McpClientSurface } from './mcp-client-adapter.js';
 import type { McpHostHandle } from '../shared/window-tools.js';
@@ -175,6 +185,10 @@ export class SettingsView {
   private thinkingDefault: ThinkingLevel | null = null;
   /** The health of the provider accounts as the core reports it: the breaker and the allowance of each. */
   private readonly providerStates = new ProviderStates();
+  /** Cached live model catalogs per provider account, for presets whose endpoint lists models. */
+  private readonly providerCatalogs = new Map<string, CoreProviderModels>();
+  /** In-flight catalog fetches per provider account, so concurrent opens share one request. */
+  private readonly catalogLoads = new Map<string, Promise<CoreProviderModels>>();
 
   private readonly providerList = requireElement<HTMLElement>('#provider-list');
   private readonly providerAdd = requireElement<HTMLDetailsElement>('#provider-add');
@@ -1444,6 +1458,8 @@ export class SettingsView {
   /** Renders the provider cards. The add form is a collapsed disclosure below the list. */
   private initializeProviderSection(): void {
     this.renderProviders();
+    // Prefetch and sync model catalogs for accounts whose preset publishes live model metadata.
+    this.prefetchProviderCatalogs();
     // The pills of the cards read the health of their account, and follow every change of it.
     this.providerStates.subscribe(() => this.updateProviderPills());
     void this.providerStates
@@ -1580,6 +1596,9 @@ export class SettingsView {
     );
     this.openProviderCard(account.id);
     this.providerAdd.open = false;
+    if (presetOfAccount(account)?.models) {
+      void this.loadProviderCatalog(account.id);
+    }
   }
 
   /** Opens the card of one account, e.g. the one the form just added. */
@@ -1655,46 +1674,140 @@ export class SettingsView {
     // An account whose endpoint reports an allowance carries its cycle settings.
     const planFields = presetOfAccount(account)?.usage ? this.buildPlanFields(account) : null;
 
+    const preset = presetOfAccount(account);
+    const catalogManaged = Boolean(preset?.models);
     const models = document.createElement('div');
     models.className = 'provider-models';
-    // Only the default model of the default account reads "In use": every other model offers its Use button,
-    // so the default pair can move anywhere, one-model accounts included.
-    const defaultAccount = effectiveDefaultAccount(this.providerRegistry);
-    const defaultModel = defaultAccount ? effectiveDefaultModel(this.providerRegistry, defaultAccount) : null;
-    for (const model of account.models) {
-      models.append(this.buildModelRow(account, model, defaultAccount?.id === account.id && model.id === defaultModel));
-    }
-    if (account.models.length === 0) {
-      const empty = document.createElement('p');
-      empty.className = 'status';
-      empty.textContent = 'No model on this account. Add one below.';
-      models.append(empty);
-    }
+    models.dataset.accountId = account.id;
+    this.fillAccountModels(models, account);
+
     const addModelRow = document.createElement('div');
-    addModelRow.className = 'provider-add-model';
+    addModelRow.className = catalogManaged ? 'provider-add-model catalog-add' : 'provider-add-model';
     const modelInput = document.createElement('input');
     modelInput.type = 'text';
-    modelInput.placeholder = 'kimi-k2.6';
+    modelInput.placeholder = catalogManaged ? 'Search models…' : 'glm-5.3';
     modelInput.spellcheck = false;
-    // The vision flag of the new model latches as a pill and resets after the add.
-    const visionToggle = document.createElement('button');
-    visionToggle.type = 'button';
-    visionToggle.className = 'model-vision-toggle';
-    visionToggle.textContent = 'Vision';
-    visionToggle.setAttribute('aria-pressed', 'false');
-    visionToggle.title = 'The model reads image parts: pasted, dropped, and screenshotted pictures reach it.';
-    visionToggle.addEventListener('click', () => {
-      visionToggle.setAttribute('aria-pressed', String(visionToggle.getAttribute('aria-pressed') !== 'true'));
-    });
+    modelInput.autocomplete = 'off';
     const addModelButton = document.createElement('button');
     addModelButton.type = 'button';
     addModelButton.textContent = 'Add model';
-    addModelButton.addEventListener('click', () => {
-      this.addModel(account.id, modelInput.value, visionToggle.getAttribute('aria-pressed') === 'true');
-      modelInput.value = '';
+    if (catalogManaged) {
+      const presetLabel = preset?.label ?? account.label;
+      attachPickList(modelInput, {
+        label: `${presetLabel} models`,
+        emptyText: 'No matching model',
+        items: async (): Promise<readonly PickListItem[]> => {
+          const catalog = await this.loadProviderCatalog(account.id);
+          const added = new Set((this.accountById(account.id)?.models ?? []).map((entry) => entry.id));
+          return catalog.models
+            .filter((entry) => !entry.offline && !added.has(entry.id))
+            .map((entry): PickListItem => {
+              const parts: string[] = [];
+              if (entry.name && entry.name !== entry.id) {
+                parts.push(entry.name);
+              }
+              if (entry.contextWindow) {
+                parts.push(formatContextWindow(entry.contextWindow));
+              }
+              if (entry.vision) {
+                parts.push('vision');
+              }
+              return {
+                value: entry.id,
+                label: entry.id,
+                ...(parts.length > 0 ? { detail: parts.join(' · ') } : {}),
+              };
+            });
+        },
+      });
+      const submitCatalogModel = (): void => {
+        const chosen = modelInput.value;
+        modelInput.value = '';
+        void this.addCatalogModel(account.id, chosen);
+      };
+      modelInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault();
+          submitCatalogModel();
+        }
+      });
+      addModelButton.addEventListener('click', submitCatalogModel);
+      const refreshButton = document.createElement('button');
+      refreshButton.type = 'button';
+      refreshButton.className = 'model-refresh-button';
+      refreshButton.textContent = 'Refresh';
+      refreshButton.title = `Refresh available models, vision flags, and context sizes from ${presetLabel}.`;
+      refreshButton.addEventListener('click', () => {
+        refreshButton.disabled = true;
+        refreshButton.textContent = '…';
+        void this.loadProviderCatalog(account.id, true)
+          .then((catalog) => {
+            if (catalog.error) {
+              this.showProviderStatus(`Could not refresh ${presetLabel} models: ${catalog.error}`, true);
+            } else {
+              const available = catalog.models.filter((entry) => !entry.offline).length;
+              this.showProviderStatus(`Synced ${available} models from ${presetLabel}.`, false);
+            }
+          })
+          .finally(() => {
+            refreshButton.disabled = false;
+            refreshButton.textContent = 'Refresh';
+          });
+      });
+      addModelRow.append(modelInput, refreshButton, addModelButton);
+    } else {
+      const contextInput = document.createElement('input');
+      contextInput.type = 'text';
+      contextInput.className = 'model-context-input';
+      contextInput.placeholder = 'Context';
+      contextInput.spellcheck = false;
+      contextInput.autocomplete = 'off';
+      contextInput.title = 'Context window in tokens, for example 200k, 1M, or 128000.';
+      // The vision flag of the new model latches as a pill and resets after the add.
+      const visionToggle = document.createElement('button');
+      visionToggle.type = 'button';
+      visionToggle.className = 'model-vision-toggle';
+      visionToggle.textContent = 'Vision';
       visionToggle.setAttribute('aria-pressed', 'false');
-    });
-    addModelRow.append(modelInput, visionToggle, addModelButton);
+      visionToggle.title = 'The model reads image parts: pasted, dropped, and screenshotted pictures reach it.';
+      visionToggle.addEventListener('click', () => {
+        visionToggle.setAttribute('aria-pressed', String(visionToggle.getAttribute('aria-pressed') !== 'true'));
+      });
+      const submitManualModel = (): void => {
+        const rawContext = contextInput.value.trim();
+        let contextWindow: number | undefined;
+        if (rawContext.length > 0) {
+          const parsed = parseContextWindow(rawContext);
+          if (!parsed) {
+            this.showProviderStatus('The context size must be a positive token count, such as 200k or 1M.', true);
+            return;
+          }
+          contextWindow = parsed;
+        }
+        if (
+          this.addModel(
+            account.id,
+            modelInput.value,
+            visionToggle.getAttribute('aria-pressed') === 'true',
+            contextWindow,
+          )
+        ) {
+          modelInput.value = '';
+          contextInput.value = '';
+          visionToggle.setAttribute('aria-pressed', 'false');
+        }
+      };
+      for (const field of [modelInput, contextInput]) {
+        field.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            submitManualModel();
+          }
+        });
+      }
+      addModelButton.addEventListener('click', submitManualModel);
+      addModelRow.append(modelInput, contextInput, visionToggle, addModelButton);
+    }
 
     const actions = document.createElement('div');
     actions.className = 'provider-card-actions';
@@ -1883,22 +1996,250 @@ export class SettingsView {
     };
   }
 
-  private buildModelRow(account: ProviderAccount, model: ModelEntry, isDefault: boolean): HTMLElement {
+  /** Fills the `.provider-models` list of one card from the account's stored models. */
+  private fillAccountModels(container: HTMLElement, account: ProviderAccount): void {
+    container.replaceChildren();
+    // Only the default model of the default account reads "In use": every other model offers its Use button,
+    // so the default pair can move anywhere, one-model accounts included.
+    const defaultAccount = effectiveDefaultAccount(this.providerRegistry);
+    const defaultModel = defaultAccount ? effectiveDefaultModel(this.providerRegistry, defaultAccount) : null;
+    const preset = presetOfAccount(account);
+    const catalogManaged = Boolean(preset?.models);
+    const cachedModels = this.providerCatalogs.get(account.id)?.models ?? [];
+    const catalogById = new Map(cachedModels.map((entry) => [entry.id, entry]));
+    for (const model of account.models) {
+      container.append(
+        this.buildModelRow(
+          account,
+          model,
+          defaultAccount?.id === account.id && model.id === defaultModel,
+          catalogManaged,
+          catalogById.get(model.id) ?? null,
+        ),
+      );
+    }
+    if (account.models.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'status';
+      empty.textContent = catalogManaged ?
+        'No model on this account. Pick one from the catalog below.' :
+        'No model on this account. Add one below.';
+      container.append(empty);
+    }
+  }
+
+  /** Loads the live catalog of every configured account whose preset supports one, so the first use
+   * of each finds a copy. */
+  private prefetchProviderCatalogs(): void {
+    for (const account of this.providerRegistry.accounts) {
+      if (presetOfAccount(account)?.models) {
+        void this.loadProviderCatalog(account.id);
+      }
+    }
+  }
+
+  /** Reads one account's live model catalog from the worker core. A fresh copy serves at once. A
+   * copy past `PROVIDER_CATALOG_TTL_MS` that holds models serves at once too, and a new read runs
+   * behind it: when the read lands, it updates the cache and the card of the account. So a catalog
+   * that changed follows with no wait and no click on Refresh. A copy with no models waits for its
+   * read, and so does `refresh`. */
+  private loadProviderCatalog(accountId: string, refresh = false): Promise<CoreProviderModels> {
+    if (!refresh) {
+      const cached = this.providerCatalogs.get(accountId);
+      if (cached && isProviderCatalogFresh(cached, Date.now())) {
+        return Promise.resolve(cached);
+      }
+      if (cached && cached.models.length > 0) {
+        void this.readProviderCatalog(accountId, false);
+        return Promise.resolve(cached);
+      }
+    }
+    return this.readProviderCatalog(accountId, refresh);
+  }
+
+  /** Sends one `provider.models` request. A read that is not a refresh joins the request that runs
+   * for the account, so concurrent uses share one. */
+  private readProviderCatalog(accountId: string, refresh: boolean): Promise<CoreProviderModels> {
+    if (!refresh) {
+      const inflight = this.catalogLoads.get(accountId);
+      if (inflight) {
+        return inflight;
+      }
+    }
+    const bridge = this.core();
+    if (!bridge) {
+      return Promise.resolve({ models: [], fetchedAt: null, error: null });
+    }
+    const task = bridge.core
+      .request('provider.models', { accountId, refresh })
+      .then((answer): CoreProviderModels => {
+        if (isRecord(answer) && Array.isArray(answer.models)) {
+          return {
+            models: answer.models as readonly ProviderCatalogModel[],
+            fetchedAt: typeof answer.fetchedAt === 'number' ? answer.fetchedAt : null,
+            error: typeof answer.error === 'string' ? answer.error : null,
+          };
+        }
+        return { models: [], fetchedAt: null, error: 'The core answered with an invalid model catalog.' };
+      })
+      .catch((error: unknown): CoreProviderModels => ({
+        models: this.providerCatalogs.get(accountId)?.models ?? [],
+        fetchedAt: this.providerCatalogs.get(accountId)?.fetchedAt ?? null,
+        error: error instanceof Error ? error.message : String(error),
+      }))
+      .then((catalog) => {
+        this.providerCatalogs.set(accountId, catalog);
+        this.syncCatalogAccount(accountId, catalog);
+        return catalog;
+      })
+      .finally(() => {
+        if (this.catalogLoads.get(accountId) === task) {
+          this.catalogLoads.delete(accountId);
+        }
+      });
+    this.catalogLoads.set(accountId, task);
+    return task;
+  }
+
+  /** Syncs configured models on a catalog-backed account against the live catalog without clobbering open card edits. */
+  private syncCatalogAccount(accountId: string, catalog: CoreProviderModels): void {
+    const account = this.accountById(accountId);
+    if (!account || catalog.models.length === 0) {
+      return;
+    }
+    const byId = new Map(catalog.models.map((entry) => [entry.id, entry]));
+    let changed = false;
+    const synced = account.models.map((model): ModelEntry => {
+      const live = byId.get(model.id);
+      if (!live) {
+        return model;
+      }
+      const nextContext = live.contextWindow ?? model.contextWindow;
+      if (model.vision === live.vision && model.contextWindow === nextContext) {
+        return model;
+      }
+      changed = true;
+      return {
+        id: model.id,
+        vision: live.vision,
+        ...(nextContext ? { contextWindow: nextContext } : {}),
+      };
+    });
+    const holder = this.providerList.querySelector<HTMLElement>(
+      `.provider-models[data-account-id="${CSS.escape(accountId)}"]`,
+    );
+    if (!changed) {
+      // Still refresh row tooltips once names arrive from the live catalog.
+      if (holder) {
+        this.fillAccountModels(holder, account);
+      }
+      return;
+    }
+    const updatedAccount: ProviderAccount = { ...account, models: synced };
+    const next: ProviderRegistry = {
+      ...this.providerRegistry,
+      accounts: this.providerRegistry.accounts.map((candidate) =>
+        candidate.id === accountId ? updatedAccount : candidate,
+      ),
+    };
+    this.providerRegistry = next;
+    if (holder) {
+      this.fillAccountModels(holder, updatedAccount);
+    }
+    this.deps.onRegistryChange();
+    void this.store.saveProviderRegistry(next).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      log.settings.warning(`the synced provider models could not be saved: ${message}`);
+    });
+  }
+
+  private buildModelRow(
+    account: ProviderAccount,
+    model: ModelEntry,
+    isDefault: boolean,
+    catalogManaged: boolean,
+    catalogEntry: ProviderCatalogModel | null,
+  ): HTMLElement {
     const row = document.createElement('div');
     row.className = 'provider-model';
     const name = document.createElement('span');
     name.className = 'provider-model-name';
     name.textContent = model.id;
-    // The vision flag latches as a pill: filled when the model reads images, quiet when it does not.
-    const visionToggle = document.createElement('button');
-    visionToggle.type = 'button';
-    visionToggle.className = 'model-vision-toggle';
-    visionToggle.textContent = 'Vision';
-    visionToggle.setAttribute('aria-pressed', String(model.vision));
-    visionToggle.title = 'The model reads image parts: pasted, dropped, and screenshotted pictures reach it.';
-    visionToggle.addEventListener('click', () => {
-      this.setModelVision(account.id, model.id, !model.vision);
-    });
+    name.title = catalogEntry?.name && catalogEntry.name !== model.id ? `${catalogEntry.name} (${model.id})` : model.id;
+
+    const presetLabel = presetOfAccount(account)?.label ?? account.label;
+    let contextControl: HTMLElement;
+    let visionControl: HTMLElement;
+    if (catalogManaged) {
+      const badge = document.createElement('span');
+      badge.className = 'model-context-badge';
+      badge.textContent = model.contextWindow ? formatContextWindow(model.contextWindow) : '–';
+      badge.title = model.contextWindow ?
+        `${fullAmount(model.contextWindow)} tokens (from ${presetLabel}).` :
+        `Context size comes from ${presetLabel} when the catalog syncs.`;
+      contextControl = badge;
+      const visionBadge = document.createElement('span');
+      visionBadge.className = 'model-vision-badge';
+      visionBadge.textContent = 'Vision';
+      visionBadge.dataset.enabled = String(model.vision);
+      visionBadge.title = model.vision ?
+        `Vision supported (reported by ${presetLabel}).` :
+        `Text only (reported by ${presetLabel}).`;
+      visionControl = visionBadge;
+    } else {
+      const contextInput = document.createElement('input');
+      contextInput.type = 'text';
+      contextInput.className = 'model-context-input';
+      contextInput.placeholder = 'Context';
+      contextInput.spellcheck = false;
+      contextInput.autocomplete = 'off';
+      // The two controls of the row commit in place: the card keeps its open edits and its focus.
+      // So each reads the stored entry of the model live, and each shows its new state itself.
+      const storedEntry = (): ModelEntry | undefined =>
+        this.accountById(account.id)?.models.find((entry) => entry.id === model.id);
+      const showContext = (tokens: number | undefined): void => {
+        contextInput.value = formatContextInput(tokens);
+        contextInput.title = tokens ?
+          `${fullAmount(tokens)} tokens. Enter a token count such as 200k or 1M.` :
+          'Context window in tokens, for example 200k, 1M, or 128000.';
+      };
+      showContext(model.contextWindow);
+      contextInput.addEventListener('change', () => {
+        const stored = storedEntry();
+        const raw = contextInput.value.trim();
+        if (raw.length === 0) {
+          if (stored?.contextWindow) {
+            this.setModelContextWindow(account.id, model.id, undefined);
+            showContext(undefined);
+          }
+          return;
+        }
+        const parsed = parseContextWindow(raw);
+        if (!parsed) {
+          this.showProviderStatus('The context size must be a positive token count, such as 200k or 1M.', true);
+          showContext(stored?.contextWindow);
+          return;
+        }
+        if (parsed !== stored?.contextWindow) {
+          this.setModelContextWindow(account.id, model.id, parsed);
+        }
+        showContext(parsed);
+      });
+      contextControl = contextInput;
+      // The vision flag latches as a pill: filled when the model reads images, quiet when it does not.
+      const visionToggle = document.createElement('button');
+      visionToggle.type = 'button';
+      visionToggle.className = 'model-vision-toggle';
+      visionToggle.textContent = 'Vision';
+      visionToggle.setAttribute('aria-pressed', String(model.vision));
+      visionToggle.title = 'The model reads image parts: pasted, dropped, and screenshotted pictures reach it.';
+      visionToggle.addEventListener('click', () => {
+        const vision = !storedEntry()?.vision;
+        this.setModelVision(account.id, model.id, vision);
+        visionToggle.setAttribute('aria-pressed', String(vision));
+      });
+      visionControl = visionToggle;
+    }
     // The Use pill latches on the default pair and never unlatches on itself: another Use moves the latch.
     const useButton = document.createElement('button');
     useButton.type = 'button';
@@ -1919,7 +2260,7 @@ export class SettingsView {
     removeButton.addEventListener('click', () => {
       this.removeModel(account.id, model.id);
     });
-    row.append(name, visionToggle, useButton, removeButton);
+    row.append(name, contextControl, visionControl, useButton, removeButton);
     return row;
   }
 
@@ -1962,6 +2303,7 @@ export class SettingsView {
       return;
     }
     const plan = cycle?.plan ?? null;
+    this.providerCatalogs.delete(id);
     this.withAccount(
       id,
       (account) => {
@@ -1970,44 +2312,121 @@ export class SettingsView {
       },
       'Saved.',
     );
+    const updated = this.accountById(id);
+    if (updated && presetOfAccount(updated)?.models) {
+      void this.loadProviderCatalog(id, true);
+    }
   }
 
-  private addModel(id: string, model: string, vision: boolean): void {
+  /** Adds one model on a catalog-backed account, prefilling vision and context size from the live catalog. */
+  private async addCatalogModel(id: string, model: string): Promise<void> {
     const trimmed = model.trim();
     if (trimmed.length === 0) {
       this.showProviderStatus('The model id is required.', true);
       return;
     }
+    const catalog = await this.loadProviderCatalog(id);
+    const live = catalog.models.find((entry) => entry.id === trimmed);
+    // Without the live facts the model starts as text without a window, and the next good sync fills them in.
+    const added = this.addModel(id, trimmed, live?.vision ?? false, live?.contextWindow);
+    if (added && !live) {
+      this.showProviderStatus(
+        catalog.error ?
+          `The model "${trimmed}" was added without its context size: ${catalog.error}` :
+          `The model "${trimmed}" is not in the catalog of ${this.accountById(id)?.label ?? 'the provider'}. It was added as a text model without a context size.`,
+        true,
+      );
+    }
+  }
+
+  private addModel(id: string, model: string, vision: boolean, contextWindow?: number): boolean {
+    const trimmed = model.trim();
+    if (trimmed.length === 0) {
+      this.showProviderStatus('The model id is required.', true);
+      return false;
+    }
     const account = this.accountById(id);
     if (!account) {
-      return;
+      return false;
     }
     if (account.models.some((candidate) => candidate.id === trimmed)) {
       this.showProviderStatus(`The model "${trimmed}" already exists on this account.`, true);
-      return;
+      return false;
     }
+    const entry: ModelEntry = {
+      id: trimmed,
+      vision,
+      ...(contextWindow ? { contextWindow } : {}),
+    };
     this.persistRegistry(
       {
         accounts: this.providerRegistry.accounts.map((candidate) =>
-          candidate.id === id ? { ...candidate, models: [...candidate.models, { id: trimmed, vision }] } : candidate,
+          candidate.id === id ? { ...candidate, models: [...candidate.models, entry] } : candidate,
         ),
         defaultProviderId: this.providerRegistry.defaultProviderId ?? id,
         defaultModel: this.providerRegistry.defaultModel ?? trimmed,
       },
       'Model added.',
     );
+    return true;
+  }
+
+  /** Updates the context window of one manually configured model. The row of the model stays in place. */
+  private setModelContextWindow(id: string, modelId: string, contextWindow: number | undefined): void {
+    const account = this.accountById(id);
+    if (!account) {
+      return;
+    }
+    this.withAccountModels(
+      id,
+      account.models.map((model) => {
+        if (model.id !== modelId) {
+          return model;
+        }
+        const { contextWindow: _old, ...rest } = model;
+        return { ...rest, ...(contextWindow ? { contextWindow } : {}) };
+      }),
+      contextWindow ? 'Context size saved.' : 'Context size cleared.',
+    );
   }
 
   /** Flips the vision flag of one model. The chats of the model follow at their next send. */
   private setModelVision(id: string, modelId: string, vision: boolean): void {
-    this.withAccount(
+    const account = this.accountById(id);
+    if (!account) {
+      return;
+    }
+    this.withAccountModels(
       id,
-      (account) => ({
-        ...account,
-        models: account.models.map((model) => (model.id === modelId ? { ...model, vision } : model)),
-      }),
+      account.models.map((model) => (model.id === modelId ? { ...model, vision } : model)),
       vision ? 'Vision on.' : 'Vision off.',
     );
+  }
+
+  /** Stores the next models of one account. The cards stay in place, so the card keeps the open
+   * edits of its other fields and the focus of the control that committed. That control shows its
+   * new state itself. */
+  private withAccountModels(id: string, models: readonly ModelEntry[], successText: string): void {
+    const account = this.accountById(id);
+    if (!account) {
+      return;
+    }
+    const next: ProviderRegistry = {
+      ...this.providerRegistry,
+      accounts: this.providerRegistry.accounts.map((candidate) =>
+        candidate.id === id ? { ...candidate, models } : candidate,
+      ),
+    };
+    this.providerRegistry = next;
+    this.deps.onRegistryChange();
+    void this.store
+      .saveProviderRegistry(next)
+      .then(() => {
+        this.showProviderStatus(successText, false);
+      })
+      .catch((error: unknown) => {
+        this.showProviderStatus(error instanceof Error ? error.message : String(error), true);
+      });
   }
 
   private removeModel(id: string, model: string): void {

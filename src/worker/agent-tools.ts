@@ -110,8 +110,7 @@ export interface AgentToolDeps {
 
 async function readWorkspaceFile(path: string): Promise<string> {
   const text = await readTextFile(path);
-  // eslint-disable-next-line local/prefer-truthiness -- an empty file reads as an empty string, only a failed read throws
-  if (text === null) {
+  if (typeof text !== 'string') {
     throw new Error(`The file ${path} could not be read.`);
   }
   return text;

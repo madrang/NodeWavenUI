@@ -33,6 +33,7 @@ import {
   type ToolPairChips,
 } from '../chat-cards/render.js';
 import type { CoreChatEntry } from '../../shared/core-api.js';
+import { formatContextWindow, formatUsageLine } from '../../shared/workspace.js';
 import type { JobSchedule } from '../../shared/jobs.js';
 import {
   chatIdOfAgentSource,
@@ -147,7 +148,7 @@ interface PromptSourceDto {
 interface ConnectionAccountDto {
   readonly id: string;
   readonly label: string;
-  readonly models: { id: string; label: string }[];
+  readonly models: { readonly id: string; readonly label: string; readonly contextWindow?: number }[];
 }
 
 /** The connection menu of the workspace: the accounts a first message picks from, and the defaults. */
@@ -1741,14 +1742,14 @@ function preferredAccount(held: string | undefined): ConnectionAccountDto | unde
 }
 
 /** Fills the model select with the models of one account, and starts it on the held model, the
-   default of the workspace, or the first one. */
+ * default of the workspace, or the first one. A model whose context window is known names it. */
 function fillModels(select: HTMLSelectElement, accountId: string, held: string | undefined): void {
   const models = connectionMenu.accounts.find((account) => account.id === accountId)?.models ?? [];
   select.replaceChildren();
   for (const model of models) {
     const option = document.createElement('option');
     option.value = model.id;
-    option.textContent = model.label;
+    option.textContent = model.contextWindow ? `${model.label} · ${formatContextWindow(model.contextWindow)}` : model.label;
     select.append(option);
   }
   const wanted = [held, connectionMenu.defaultModel ?? undefined, models[0]?.id].find((id) =>
@@ -1865,17 +1866,20 @@ function appendSetupCard(scroll: HTMLElement, session: ChatSessionDto): SetupCon
 }
 
 /** Places the line of the connection one chat bound on its first message, first in its message
- * area: the provider and the model, as one quiet line like the locked labels of the app. Nothing
- * renders while the chat bound no provider. */
+ * area: the provider and the model, as one quiet line like the locked labels of the app, then the
+ * usage of the chat in the text of the status bar of the workspace. Nothing renders while the
+ * chat bound no provider. */
 function appendBoundConnection(scroll: HTMLElement, session: ChatSessionDto): void {
   if (!session.boundProviderId) {
     return;
   }
   const account = connectionMenu.accounts.find((candidate) => candidate.id === session.boundProviderId);
   const model = account?.models.find((candidate) => candidate.id === session.boundModel);
+  const usage = formatUsageLine(session.contextTokens, model?.contextWindow ?? null, session.outputTokens);
+  const label = `${account?.label ?? 'unknown provider'} · ${model?.label ?? session.boundModel ?? '–'}`;
   const line = document.createElement('div');
   line.className = 'entry notice chat-bound-connection';
-  line.textContent = `${account?.label ?? 'unknown provider'} · ${model?.label ?? session.boundModel ?? '–'}`;
+  line.textContent = `${label} · ${usage}`;
   scroll.append(line);
 }
 
@@ -2196,7 +2200,7 @@ function renderPermissionBar(): void {
         return false;
       }
       const owner = chatIdOfAgentSource(ask.source);
-      return owner === null || owner === chat.chatId;
+      return typeof owner !== 'number' || owner === chat.chatId;
     }) :
     [];
   // Keep already-mounted cards in place so concurrent permission pushes do not drop focus or an

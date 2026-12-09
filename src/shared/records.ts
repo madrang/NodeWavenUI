@@ -9,7 +9,7 @@
  * @returns True when the value is a non-null object.
  */
 export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return Boolean(value) && typeof value === 'object';
 }
 
 /**

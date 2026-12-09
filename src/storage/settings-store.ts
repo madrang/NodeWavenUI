@@ -532,7 +532,8 @@ export class WorkspaceSettingsStore {
       return false;
     }
     try {
-      return JSON.parse(raw) === true;
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === 'boolean' && parsed;
     } catch {
       console.warn('[NodeWavenUI] the stored agent tool defaults flag is damaged and ignored. The defaults seed again.');
       return false;
@@ -577,7 +578,7 @@ export class WorkspaceSettingsStore {
     for (const [folder, value] of Object.entries(parsed)) {
       const candidate = typeof value === 'object' && value ? (value as Record<string, unknown>) : {};
       record[folder] = {
-        enabled: candidate.enabled === true,
+        enabled: typeof candidate.enabled === 'boolean' && candidate.enabled,
         ...(typeof candidate.digest === 'string' ? { digest: candidate.digest } : {}),
       };
     }
@@ -617,13 +618,13 @@ export class WorkspaceSettingsStore {
     }
     const candidate = parsed as Record<string, unknown>;
     return {
-      enabled: candidate.enabled === true,
+      enabled: typeof candidate.enabled === 'boolean' && candidate.enabled,
       port:
         typeof candidate.port === 'number' && Number.isInteger(candidate.port) && candidate.port > 0 && candidate.port < 65536 ?
           candidate.port :
           DEFAULT_REMOTE_PORT,
       bind: typeof candidate.bind === 'string' && candidate.bind.length > 0 ? candidate.bind : '0.0.0.0',
-      allowPlainHttp: candidate.allowPlainHttp === true,
+      allowPlainHttp: typeof candidate.allowPlainHttp === 'boolean' && candidate.allowPlainHttp,
     };
   }
 

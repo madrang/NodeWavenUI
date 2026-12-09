@@ -8,49 +8,32 @@ import tseslint from 'typescript-eslint';
 import globals from 'globals';
 
 /**
- * The local truthiness rule: a conditional that compares against `undefined`, `null`, `true`, or
- * `false` takes the simple form (`if (name)` or `if (!name)`), per the project convention. A
- * comparison inside a `&&` or `||` chain of a conditional test counts too (`if (a && b !==
- * undefined)` reads `if (a && b)`). The comparison and the truthiness differ when a false,
- * empty, zero, or non-boolean value changes the outcome — such a site carries an inline disable
- * with its reason.
+ * The local truthiness rule: a comparison against `undefined`, `null`, `true`, or `false` in any
+ * branch test (`if`, `while`, `do`, `for`, ternary, negated tests) or boolean expression takes the
+ * truthiness form (`if (name)` or `if (!name)`), per the project convention. When a false, empty,
+ * zero, or non-boolean value changes the outcome, reformulate the check by type or presence
+ * (`typeof count === 'number'`, `typeof text === 'string'`, `typeof flag === 'boolean'`, or
+ * `Object.hasOwn(obj, 'key')`) instead of comparing against `undefined`, `null`, `true`, or
+ * `false`.
  */
 const preferTruthiness = {
   meta: {
     type: 'suggestion',
-    docs: { description: 'Prefer the truthiness form over comparing against undefined, null, true, or false in a conditional or a logical chain of its test.' },
+    docs: { description: 'Prefer the truthiness form over comparing against undefined, null, true, or false in any conditional or boolean expression.' },
     schema: [],
     messages: {
       truthiness:
-        'Prefer the truthiness form (`if (name)` or `if (!name)`) over comparing against undefined, null, true, or false. Add an inline disable with a reason when a false, empty, zero, or non-boolean value changes the outcome.',
+        "Prefer the truthiness form (`if (name)` or `if (!name)`) over comparing against undefined, null, true, or false. When a false, empty, zero, or non-boolean value changes the outcome, reformulate by type or presence instead, for example `typeof count === 'number'`, `typeof text === 'string'`, `typeof flag === 'boolean'`, or `Object.hasOwn(obj, 'key')`.",
     },
   },
   create(context) {
     const isBareConstant = (node) =>
       (node.type === 'Identifier' && (node.name === 'undefined' || node.name === 'null')) ||
       (node.type === 'Literal' && (node.value === null || node.value === true || node.value === false));
-    // Walks up through `&&` and `||` chains: a comparison nested in the test of a conditional
-    // still decides through truthiness, so it counts as part of the test.
-    const isTest = (node) => {
-      let current = node;
-      while (current.parent !== undefined && current.parent.type === 'LogicalExpression') {
-        current = current.parent;
-      }
-      const parent = current.parent;
-      if (parent === undefined) {
-        return false;
-      }
-      return (
-        parent.type === 'IfStatement' ||
-        parent.type === 'WhileStatement' ||
-        parent.type === 'DoWhileStatement' ||
-        parent.type === 'ConditionalExpression'
-      ) && parent.test === current;
-    };
     return {
       BinaryExpression(node) {
         const equality = node.operator === '===' || node.operator === '!==' || node.operator === '==' || node.operator === '!=';
-        if (equality && (isBareConstant(node.left) || isBareConstant(node.right)) && isTest(node)) {
+        if (equality && (isBareConstant(node.left) || isBareConstant(node.right))) {
           context.report({ node, messageId: 'truthiness' });
         }
       },

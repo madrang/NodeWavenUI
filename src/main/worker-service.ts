@@ -198,7 +198,7 @@ function rejectPending(error: Error): void {
  * from their own. */
 function isCoreSurface(sender: WebContents): boolean {
   const workspace = workspaceContents();
-  return workspace !== null && sender === workspace;
+  return Boolean(workspace) && sender === workspace;
 }
 
 /**

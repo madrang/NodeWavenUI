@@ -77,14 +77,12 @@ function applyMeta(chat: Chat, meta: CoreChatMeta): void {
   } else {
     delete chat.waitingTaskId;
   }
-  // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real recorded usage, only absence clears the field
-  if (meta.contextTokens !== undefined) {
+  if (typeof meta.contextTokens === 'number') {
     chat.contextTokens = meta.contextTokens;
   } else {
     delete chat.contextTokens;
   }
-  // eslint-disable-next-line local/prefer-truthiness -- zero tokens is a real recorded usage, only absence clears the field
-  if (meta.outputTokens !== undefined) {
+  if (typeof meta.outputTokens === 'number') {
     chat.outputTokens = meta.outputTokens;
   } else {
     delete chat.outputTokens;
@@ -197,7 +195,8 @@ export class ChatClient {
    */
   async send(chat: Chat, text: string, images: readonly ChatImage[], picks: CoreChatPicks): Promise<boolean> {
     const call: CoreChatSend = { chatId: chat.id, text, images, ...picks };
-    return (await this.request('chat.send', call)) === true;
+    const answer = await this.request('chat.send', call);
+    return typeof answer === 'boolean' && answer;
   }
 
   /** Lands one notice entry in one chat, for a refusal the composer explains in the transcript. */

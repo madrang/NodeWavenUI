@@ -36,7 +36,7 @@ export function parseInline(text: string): readonly InlineRun[] {
   const runs: InlineRun[] = [];
   let cursor = 0;
   INLINE_PATTERN.lastIndex = 0;
-  for (let match = INLINE_PATTERN.exec(text); match !== null; match = INLINE_PATTERN.exec(text)) {
+  for (let match = INLINE_PATTERN.exec(text); match; match = INLINE_PATTERN.exec(text)) {
     if (match.index > cursor) {
       runs.push({ text: text.slice(cursor, match.index) });
     }

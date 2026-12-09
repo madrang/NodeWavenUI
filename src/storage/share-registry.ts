@@ -150,7 +150,7 @@ export class StorageShareRegistry {
       uriId: open.entry.uriId,
       setupId: open.entry.setupId,
       access: open.entry.access,
-      open: open.backend !== null,
+      open: Boolean(open.backend),
       error: open.error,
     }));
   }

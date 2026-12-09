@@ -35,14 +35,14 @@ function isTransport(value: unknown): value is McpEndpointTransport {
     return (
       typeof candidate.url === 'string' &&
       candidate.url.length > 0 &&
-      (candidate.token === undefined || typeof candidate.token === 'string')
+      (typeof candidate.token === 'undefined' || typeof candidate.token === 'string')
     );
   }
   if (candidate.kind === 'stdio') {
     return (
       typeof candidate.command === 'string' &&
       candidate.command.length > 0 &&
-      (candidate.args === undefined ||
+      (typeof candidate.args === 'undefined' ||
         (Array.isArray(candidate.args) && candidate.args.every((arg) => typeof arg === 'string')))
     );
   }
