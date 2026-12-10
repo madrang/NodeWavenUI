@@ -24,7 +24,7 @@ Every request is one JSON-RPC POST to the endpoint with the bearer token. The se
 
 # Permissions
 
-Read tools (`attach_session`, `screenshot`, `console_entries`) run without a request. The mutating tools queue an approval card in the session tab of the app and block until the user answers. The "always" choice persists a rule.
+Read tools (`list_pages`, `attach_session`, `detach_session`, `screenshot`, `console_entries`) run without a request. The mutating tools queue an approval card in the session tab of the app and block until the user answers. The "always" choice persists a rule.
 
 # Sessions
 

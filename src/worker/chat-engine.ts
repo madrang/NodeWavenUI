@@ -309,6 +309,9 @@ export class ChatEngine {
   /** The abort controllers of the running agent turns, keyed by chat id, in start order. Chats
    * run their turns in parallel; one chat queues its own sends while its turn runs. */
   private readonly runningTurns = new Map<number, AbortController>();
+  /** The chats whose turn starts and sits in the reads before it runs. A send that lands in them
+   * queues behind the turn, the way it does behind a running one, so no chat runs two turns. */
+  private readonly startingTurns = new Set<number>();
   /** The task ids a dispatch holds in flight, so the store listener and the tool call never double-run one. */
   private readonly taskDispatching = new Set<string>();
   /** The nudge counts per task id: one nudge per running stretch, so a silent agent hears once. */
@@ -411,9 +414,9 @@ export class ChatEngine {
     return chat ? this.viewOf(chat) : null;
   }
 
-  /** True while one chat runs an agent turn. */
+  /** True while one chat runs an agent turn, or reads what the turn needs before it starts. */
   isRunning(chatId: number): boolean {
-    return this.runningTurns.has(chatId);
+    return this.runningTurns.has(chatId) || this.startingTurns.has(chatId);
   }
 
   /** Opens one fresh chat. It holds no session file until its first entry lands. A task id names the
@@ -608,22 +611,30 @@ export class ChatEngine {
     if (!chat || this.isRunning(chat.id)) {
       return;
     }
-    const target = typeof call.index === 'number' ? chat.entries[call.index] : undefined;
-    const images = call.images ?? target?.images ?? [];
-    if (call.text.length === 0 && images.length === 0) {
-      return;
-    }
-    if (this.chatNeedsSystemPrompt(chat)) {
-      // A fork draft at the head of its tab is a first message, so the menu choice binds here too.
-      if (!(await this.bindChatSystemPrompt(chat, call.systemPromptIds))) {
+    // The chat counts as busy from here, because the reads below yield before the turn registers.
+    // The settings ride into the turn, so its registration needs no read of its own.
+    this.startingTurns.add(chat.id);
+    try {
+      const target = typeof call.index === 'number' ? chat.entries[call.index] : undefined;
+      const images = call.images ?? target?.images ?? [];
+      if (call.text.length === 0 && images.length === 0) {
         return;
       }
+      if (this.chatNeedsSystemPrompt(chat)) {
+        // A fork draft at the head of its tab is a first message, so the menu choice binds here too.
+        if (!(await this.bindChatSystemPrompt(chat, call.systemPromptIds))) {
+          return;
+        }
+      }
+      const settings = await this.loadTurnSettings();
+      const at = call.index ?? chat.entries.length;
+      this.spliceEntries(chat, at, chat.entries.length - at, [
+        { role: 'user', content: call.text, ...(images.length > 0 ? { images } : {}) },
+      ]);
+      this.unattended(`the turn of chat ${chat.id}`, this.runChatTurn(chat, settings));
+    } finally {
+      this.startingTurns.delete(chat.id);
     }
-    const at = call.index ?? chat.entries.length;
-    this.spliceEntries(chat, at, chat.entries.length - at, [
-      { role: 'user', content: call.text, ...(images.length > 0 ? { images } : {}) },
-    ]);
-    this.unattended(`the turn of chat ${chat.id}`, this.runChatTurn(chat));
   }
 
   /** Sends one queued message at once. While a turn runs, the entry un-queues into the next
@@ -1101,38 +1112,46 @@ export class ChatEngine {
     picks?: CoreChatPicks,
     task?: TaskRecord,
   ): Promise<boolean> {
-    const settings = await this.loadTurnSettings();
-    const connection = this.resolveChatConnection(chat, settings, picks);
-    if (connection && images.length > 0 && !connection.vision) {
-      // Nothing is consumed: the text stays typed and the chips stay pending, so the user can switch model or remove the images.
-      this.pushEntry(chat, {
-        role: 'notice',
-        content: `The model "${connection.model}" reads text only. Turn on its Vision flag in the settings, or remove the images.`,
-      });
-      this.persistChat(chat);
-      return false;
-    }
-    // Only a chat without messages binds a prompt. An old chat keeps running without one.
-    // The bind sits past the rejected-send guards, so a send that never reaches the transcript leaves the menu open.
-    if (this.chatNeedsSystemPrompt(chat)) {
-      // The first send binds the prompt sources and snapshots their text, so the chat keeps what it sent.
-      const failure = await this.bindChatSystemPrompt(chat, picks?.systemPromptIds);
-      if (failure) {
+    // The chat counts as busy from here: the reads below yield, and a send that lands in them
+    // queues behind the turn instead of starting a second one. The turn takes the mark over when it
+    // registers, and a refusal drops it with the return.
+    this.startingTurns.add(chat.id);
+    try {
+      const settings = await this.loadTurnSettings();
+      const connection = this.resolveChatConnection(chat, settings, picks);
+      if (connection && images.length > 0 && !connection.vision) {
+        // Nothing is consumed: the text stays typed and the chips stay pending, so the user can switch model or remove the images.
+        this.pushEntry(chat, {
+          role: 'notice',
+          content: `The model "${connection.model}" reads text only. Turn on its Vision flag in the settings, or remove the images.`,
+        });
+        this.persistChat(chat);
         return false;
       }
-    }
-    if (task) {
-      const claimed = await this.claimWaitingTask(chat, task);
-      // A task alone sends nothing when its claim refused: the notice explains why.
-      if (!claimed && text.length === 0 && images.length === 0) {
-        return false;
+      // Only a chat without messages binds a prompt. An old chat keeps running without one.
+      // The bind sits past the rejected-send guards, so a send that never reaches the transcript leaves the menu open.
+      if (this.chatNeedsSystemPrompt(chat)) {
+        // The first send binds the prompt sources and snapshots their text, so the chat keeps what it sent.
+        const failure = await this.bindChatSystemPrompt(chat, picks?.systemPromptIds);
+        if (failure) {
+          return false;
+        }
       }
+      if (task) {
+        const claimed = await this.claimWaitingTask(chat, task);
+        // A task alone sends nothing when its claim refused: the notice explains why.
+        if (!claimed && text.length === 0 && images.length === 0) {
+          return false;
+        }
+      }
+      if (text.length > 0 || images.length > 0) {
+        this.pushEntry(chat, { role: 'user', content: text, ...(images.length > 0 ? { images } : {}) });
+      }
+      this.unattended(`the turn of chat ${chat.id}`, this.runChatTurn(chat, settings, picks));
+      return true;
+    } finally {
+      this.startingTurns.delete(chat.id);
     }
-    if (text.length > 0 || images.length > 0) {
-      this.pushEntry(chat, { role: 'user', content: text, ...(images.length > 0 ? { images } : {}) });
-    }
-    this.unattended(`the turn of chat ${chat.id}`, this.runChatTurn(chat, settings, picks));
-    return true;
   }
 
   /** True when the chat already carries a sent message, so its system prompt window has passed. */
@@ -1235,9 +1254,20 @@ export class ChatEngine {
     picks?: CoreChatPicks,
     wrapup?: TaskWrapup,
   ): Promise<void> {
-    const settings = preloaded ?? await this.loadTurnSettings();
+    // The chat counts as busy from the call: the read of the settings yields, and a send that lands
+    // in it queues behind the turn instead of starting a second one. The registration below takes
+    // the mark over, and a turn that cannot start drops it.
+    this.startingTurns.add(chat.id);
+    let settings: TurnSettings;
+    try {
+      settings = preloaded ?? await this.loadTurnSettings();
+    } catch (error) {
+      this.startingTurns.delete(chat.id);
+      throw error;
+    }
     const connection = this.resolveChatConnection(chat, settings, picks);
     if (!connection) {
+      this.startingTurns.delete(chat.id);
       this.pushEntry(chat, {
         role: chat.boundProviderId ? 'error' : 'notice',
         content: chat.boundProviderId ?
@@ -1266,6 +1296,7 @@ export class ChatEngine {
     }
     const abort = new AbortController();
     this.runningTurns.set(chat.id, abort);
+    this.startingTurns.delete(chat.id);
     this.metaChanged(chat);
     let stopped = false;
     let recovery: ProviderRecovery | null = null;
@@ -2609,7 +2640,9 @@ export class ChatEngine {
       ...(chat.thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
       ...(chat.taskId ? { taskId: chat.taskId } : {}),
       ...(waiting ? { waitingTaskId: waiting } : {}),
-      running: this.isRunning(chat.id),
+      // The view names a registered turn alone: it flips with the state change that follows the
+      // registration, and a start that gives up changes no state.
+      running: this.runningTurns.has(chat.id),
       revision: chat.revision,
       deltaSeq: chat.deltaSeq,
     };

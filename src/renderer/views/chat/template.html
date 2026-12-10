@@ -4,10 +4,12 @@
 </header>
 <div id="pane-chat" class="pane pane-chat">
   <div class="chat-scroll">
-    <ol id="chat-messages"></ol>
+    <div id="chat-scroll-area">
+      <ol id="chat-messages"></ol>
+      <div id="permission-requests" hidden></div>
+    </div>
     <button id="chat-jump-down" type="button" title="${chat.jumpTitle}" hidden>↓</button>
   </div>
-  <div id="permission-requests" hidden></div>
   <div id="chat-attachments" hidden></div>
   <form id="chat-form">
     <textarea id="chat-input" rows="1" placeholder="${chat.placeholder}"></textarea>

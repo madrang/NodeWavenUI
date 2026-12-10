@@ -199,6 +199,13 @@ const loginForm = document.querySelector<HTMLFormElement>('#login-form');
 const loginToken = document.querySelector<HTMLInputElement>('#login-token');
 const loginPassword = document.querySelector<HTMLInputElement>('#login-password');
 const loginStatus = document.querySelector<HTMLElement>('#login-status');
+const remoteError = document.querySelector<HTMLElement>('#remote-error');
+
+/** The timer that closes the error line of the remote view. The next error starts it over. */
+let remoteErrorTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** How long the error line of the remote view stays. */
+const REMOTE_ERROR_MS = 6000;
 
 let bearer = '';
 let streamAbort: AbortController | null = null;
@@ -655,6 +662,7 @@ function showLogin(message?: string): void {
     remoteView.hidden = true;
   }
   rail.close();
+  hideRemoteError();
   if (loginStatus && message) {
     loginStatus.textContent = message;
   }
@@ -2348,13 +2356,48 @@ function renderActiveChat(view: HTMLElement, session: ChatSessionDto): void {
   renderTurnControls(session);
 }
 
-/** Shows one error on the login status line. */
+/** Shows one error on the line of the view that shows. The remote view holds its own error line,
+ * because the status line of the login view stays hidden while the remote view shows. */
 function showError(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
+  if (remoteView && !remoteView.hidden) {
+    showRemoteError(message);
+    return;
+  }
   if (loginStatus) {
     loginStatus.textContent = message;
   }
 }
+
+/** Shows one message on the error line of the remote view. The next message replaces the one the
+ * line holds, and the line leaves on its own after `REMOTE_ERROR_MS`. */
+function showRemoteError(message: string): void {
+  if (!remoteError) {
+    return;
+  }
+  if (remoteErrorTimer) {
+    clearTimeout(remoteErrorTimer);
+  }
+  remoteError.textContent = message;
+  remoteError.hidden = false;
+  remoteErrorTimer = setTimeout(() => {
+    remoteError.hidden = true;
+    remoteErrorTimer = null;
+  }, REMOTE_ERROR_MS);
+}
+
+/** Closes the error line of the remote view. */
+function hideRemoteError(): void {
+  if (remoteErrorTimer) {
+    clearTimeout(remoteErrorTimer);
+    remoteErrorTimer = null;
+  }
+  if (remoteError) {
+    remoteError.hidden = true;
+  }
+}
+
+remoteError?.addEventListener('click', hideRemoteError);
 
 /** The scroll distance that flips the top bars, so a small drift keeps them. */
 const BAR_SCROLL_DISTANCE = 8;

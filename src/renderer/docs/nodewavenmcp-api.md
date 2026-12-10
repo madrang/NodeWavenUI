@@ -24,7 +24,7 @@ Wrap the code in an async IIFE when you await: the evaluator has no top-level aw
 | `read(uri)` | one resource URI | The resource text, or `{ error }`. |
 | `notify(...parts)` | notification content | Lands one user message in the chat: strings join, objects serialize. The chat agent sees it on its next turn. |
 | `onNotification(method, callback)` | method name (`*` hears everything), callback `(method, params, source)` | JSON of `{ listenerId }`. The callback runs in the window that registered it. |
-| `offNotification(listenerId)` | the id from onNotification | Removes the listener. |
+| `offNotification(listenerId)` | the id from onNotification | Unsubscribes the listener of that id. JSON of `{ removed: true }`, whatever the id: an id that names no listener, or that is not a number, removes nothing and answers the same. |
 
 ## Notification sources the callbacks hear
 

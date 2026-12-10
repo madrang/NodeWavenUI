@@ -17,6 +17,11 @@
   /* The graphite accent marks and reads between the text and the muted color in lightness. The strong accent is the
      darker graphite that fills what carries text, and the white text keeps the contrast. */
   --accent-strong: #1e2229;
+  /* The state colors name what a state paints: a done state and an added line read the ok color, a queued state and
+     a warning read the warning color. The border of the controls reads stronger than the border of the cards. */
+  --ok: #19774b;
+  --warning: #8e5e0c;
+  --border-strong: #7f8798;
   /* The categorical palette of the Graphs window: distinct dark hues that never reuse the semantic colors.
      The first series takes the graphite accent. */
   --chart-1: #3a404b;

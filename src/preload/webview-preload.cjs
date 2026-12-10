@@ -20,6 +20,23 @@ if (guestToken !== null) {
 // The bridge serves app pages only: a remote page embedded as a webview gets no bridge.
 if (window.location.protocol === 'app:') {
 
+// One ipc listener carries the workspace events to every listener the page registered, so a page
+// that hears many channels adds one listener to the event target and not one per channel. The
+// listener joins with the first registration, so a page that hears none adds no listener.
+const workspaceEventListeners = [];
+const onWorkspaceEvent = (channel, listener) => {
+  if (workspaceEventListeners.length === 0) {
+    ipcRenderer.on(`${CHANNEL}:workspace:event`, (_event, event) => {
+      for (const registered of workspaceEventListeners) {
+        if (event && event.channel === registered.channel) {
+          registered.listener(event.payload);
+        }
+      }
+    });
+  }
+  workspaceEventListeners.push({ channel, listener });
+};
+
 const bridge = {
   fs: {
     list: (directory) => ipcRenderer.invoke(`${CHANNEL}:fs:list`, directory),
@@ -73,13 +90,7 @@ const bridge = {
         }
       });
     },
-    onWorkspaceEvent: (channel, listener) => {
-      ipcRenderer.on(`${CHANNEL}:workspace:event`, (_event, event) => {
-        if (event && event.channel === channel) {
-          listener(event.payload);
-        }
-      });
-    },
+    onWorkspaceEvent,
     startMcpHost: () => ipcRenderer.invoke(`${CHANNEL}:mcp:start`),
     mcpHostInfo: () => ipcRenderer.invoke(`${CHANNEL}:mcp:info`),
     notifyFrameShared: (id, shared) => ipcRenderer.invoke(`${CHANNEL}:frames:share`, { id, shared }),

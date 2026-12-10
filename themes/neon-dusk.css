@@ -1,0 +1,56 @@
+/* "Neon Dusk": a starter theme. Copy this file in the `themes` folder, give the copy a new name, and
+   edit the values.
+   The file name is the id of the theme. "neon-dusk" shows as "Neon Dusk" in the theme selector of the
+   settings pane, and the selector below must carry the same id.
+   Keep each color a literal, as here. The app reads the palette at start and checks its contrast. A
+   palette under the contrast floor shows "Low contrast" in the selector, with its pairs under it. */
+:root[data-theme='neon-dusk'] {
+  color-scheme: dark;
+  accent-color: var(--accent);
+
+  /* The ground: the page, the cards, and the fields. A dark ground makes the neon colors read. */
+  --bg: #0d0518;
+  --surface: #1b0f30;
+  --field: #140a24;
+
+  /* The words: the main text, then the muted text of the secondary facts. */
+  --text: #f7efff;
+  --muted: #c3a9e2;
+
+  /* The lines: the border of a card, then the stronger border of a control. */
+  --border: #6b4a9e;
+  --border-strong: #a583e6;
+
+  /* The star: the accent marks a link, a selection, and a state that waits for you. */
+  --accent: #ff5cf1;
+  /* The strong accent fills a primary button, your message bubble, and a latched pill. The text on
+     the fill reads in `--on-accent`. A bright fill takes a dark text, as here. When your fill sits
+     close to the cards, add `--latched-ring` in the color of that text to outline a latched pill. */
+  --accent-strong: #ff2fd6;
+  --on-accent: #16021c;
+
+  /* The alarms: a failure, a conflict, and a removed diff line read the error color. */
+  --error: #ff6b6b;
+
+  /* The states: a done state and an added diff line read the ok color. A queued state, an ask, and
+     a missing path read the warning color. */
+  --ok: #8dff6e;
+  --warning: #ffc857;
+
+  /* The chart colors: they paint the series of the Graphs window and the tokens of a code block.
+     The first one is the accent. Keep the six colors apart from each other. */
+  --chart-1: #ff5cf1;
+  --chart-2: #22e0ff;
+  --chart-3: #ffc857;
+  --chart-4: #7aa2ff;
+  --chart-5: #8dff6e;
+  --chart-6: #ff8a3d;
+}
+
+/* Flair, optional: a theme file can hold rules of its own, and the workspace window and the phone
+   page load them. This rule gives your message bubble a neon glow. Delete the rule for a plain
+   bubble. */
+:root[data-theme='neon-dusk'] .message.user,
+:root[data-theme='neon-dusk'] .entry.user {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent-strong) 45%, transparent);
+}

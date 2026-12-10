@@ -45,9 +45,10 @@ const COLUMNS: readonly ResizableColumn[] = [
   },
 ];
 
-/** Reads the stored width of one column, or its default when none sits within the bounds. */
+/** Reads the stored width of one column, or its default when none sits within the bounds. The store
+ * holds the number alone, and a width an earlier build stored with its unit reads the same. */
 function storedWidth(column: ResizableColumn): number {
-  const value = Number(window.localStorage.getItem(column.storageKey));
+  const value = Number.parseFloat(window.localStorage.getItem(column.storageKey) ?? '');
   return value >= column.min && value <= column.max ? value : column.fallback;
 }
 
@@ -83,7 +84,7 @@ export function installColumnResizers(): void {
       handle.releasePointerCapture(event.pointerId);
       handle.classList.remove('dragging');
       document.body.classList.remove('resizing-column');
-      window.localStorage.setItem(spec.storageKey, column.style.width);
+      window.localStorage.setItem(spec.storageKey, String(Number.parseFloat(column.style.width)));
     };
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);

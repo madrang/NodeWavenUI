@@ -115,16 +115,24 @@
 }
 
 .token.keyword,
-.token.tag,
-.token.deleted {
+.token.tag {
   color: var(--chart-4);
 }
 
 .token.string,
 .token.char,
-.token.attr-value,
-.token.inserted {
+.token.attr-value {
   color: var(--chart-2);
+}
+
+/* A token that a patch adds reads the ok color, and a token it removes reads the error color, as
+   the lines of the diff. A theme that sets no ok color keeps the second chart color. */
+.token.inserted {
+  color: var(--ok, var(--chart-2));
+}
+
+.token.deleted {
+  color: var(--error);
 }
 
 .token.number,
@@ -164,8 +172,8 @@
   font-style: italic;
 }
 
-/* The diff of one patch: the file heads, the hunk heads, and the colored lines. The chart green of
-   the theme marks an added line, the error red a removed one. */
+/* The diff of one patch: the file heads, the hunk heads, and the colored lines. The ok color of
+   the theme marks an added line, the error color a removed one. */
 .review-diff {
   flex: 1;
   min-height: 0;
@@ -207,13 +215,13 @@
 }
 
 .review-add {
-  background: color-mix(in srgb, var(--chart-2) 16%, transparent);
+  background: color-mix(in srgb, var(--ok, var(--chart-2)) 16%, transparent);
   color: var(--text);
 }
 
 /* The mark shades toward the text color, so it clears the tinted line of its own color. */
 .review-add .review-mark {
-  color: color-mix(in srgb, var(--chart-2) 80%, var(--text));
+  color: color-mix(in srgb, var(--ok, var(--chart-2)) 80%, var(--text));
 }
 
 .review-remove {

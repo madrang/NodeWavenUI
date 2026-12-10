@@ -39,7 +39,12 @@ function readCoreChat(value: unknown): CoreChat | null {
     return null;
   }
   const candidate = value as Record<string, unknown>;
-  if (typeof candidate.id !== 'number' || !Array.isArray(candidate.entries) || typeof candidate.revision !== 'number') {
+  if (
+    typeof candidate.id !== 'number' ||
+    !Array.isArray(candidate.entries) ||
+    typeof candidate.revision !== 'number' ||
+    typeof candidate.deltaSeq !== 'number'
+  ) {
     return null;
   }
   return value as CoreChat;
@@ -111,6 +116,8 @@ export class ChatClient {
   private readonly chats = new Map<number, Chat>();
   /** The last revision of each chat the mirror applied. */
   private readonly revisions = new Map<number, number>();
+  /** The last streamed piece number of each chat the mirror applied. */
+  private readonly deltaSeqs = new Map<number, number>();
   private readonly running = new Set<number>();
   /** The chats a fresh whole read resyncs. Their pushed changes wait until the read lands. */
   private readonly resyncing = new Set<number>();
@@ -294,6 +301,10 @@ export class ChatClient {
       if (incoming !== revision) {
         return;
       }
+      // A piece a whole read already carried is a repeat.
+      if (event.seq <= (this.deltaSeqs.get(chatId) ?? 0)) {
+        return;
+      }
       const slot = chat.entries[event.index];
       if (!slot || slot.role !== 'assistant') {
         this.resync(chatId);
@@ -305,6 +316,7 @@ export class ChatClient {
         ...(event.reasoning ? { reasoning: (slot.reasoning ?? '') + event.reasoning } : {}),
       };
       chat.entries[event.index] = next;
+      this.deltaSeqs.set(chatId, event.seq);
       this.markUnread(chat);
       this.emit({ kind: 'delta', chatId, entry: next });
       return;
@@ -335,9 +347,16 @@ export class ChatClient {
   /** Lands one whole chat in the mirror: a new chat, or the fresh read of a held one. */
   private install(core: CoreChat, replace: boolean): Chat {
     const existing = this.chats.get(core.id);
+    const appliedRevision = this.revisions.get(core.id) ?? 0;
+    const appliedPieces = this.deltaSeqs.get(core.id) ?? 0;
     // A whole chat that is not newer than the applied changes is a repeat, for example the answer
-    // of a create whose pushed change already landed.
-    if (existing && !replace && core.revision <= (this.revisions.get(core.id) ?? 0)) {
+    // of a create whose pushed change already landed. The pieces count beside the revision: a read
+    // that lands while pieces stream holds more of them than the mirror applied.
+    if (
+      existing &&
+      !replace &&
+      (core.revision < appliedRevision || (core.revision === appliedRevision && core.deltaSeq <= appliedPieces))
+    ) {
       return existing;
     }
     let chat = existing;
@@ -350,6 +369,7 @@ export class ChatClient {
       applyMeta(chat, core);
     }
     this.revisions.set(core.id, core.revision);
+    this.deltaSeqs.set(core.id, core.deltaSeq);
     this.setRunning(core.id, core.running);
     return chat;
   }
@@ -361,6 +381,7 @@ export class ChatClient {
     }
     this.order.splice(this.order.indexOf(chatId), 1);
     this.revisions.delete(chatId);
+    this.deltaSeqs.delete(chatId);
     this.running.delete(chatId);
     this.resyncing.delete(chatId);
     return true;

@@ -36,11 +36,14 @@ body {
   display: none !important;
 }
 
+/* The boundary of a control reads at 3:1 on the page, the surface, the field, and the rail, so a
+   control stands out from a card. The cards keep the lighter border. A theme that sets no control
+   border keeps the plain one. */
 button {
   font: inherit;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong, var(--border));
   border-radius: 6px;
   padding: 5px 14px;
   cursor: pointer;
@@ -64,7 +67,7 @@ textarea {
   font: inherit;
   color: var(--text);
   background: var(--field);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong, var(--border));
   border-radius: 6px;
   padding: 5px 8px;
   width: 100%;

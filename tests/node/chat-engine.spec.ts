@@ -1,6 +1,7 @@
 /**
  * Specs for the chat engine of the worker core: a send runs a turn through the provider and
- * records the reply, the reply streams as deltas, a message queues behind a running turn, a stop
+ * records the reply, the reply streams as deltas, a message queues behind a running turn, a send
+ * that lands while the turn still reads its settings queues behind that turn, a stop
  * ends the turn, a tool call reaches main and its result returns to the model, the first send
  * binds the system prompt, a closed chat stops its turn and leaves no session file, and a new
  * engine restores the stored sessions. A cancel stops the turn of the task session, a dispatch
@@ -376,6 +377,48 @@ describe('the chat engine', () => {
     // The queued entry reaches the model only with the turn that delivers it. The system message
     // opens every request with the environment block of the turn.
     expect(held.requests[1]?.messages.map((message) => message.role)).to.deep.equal(['system', 'user', 'assistant', 'user']);
+    expect(engine.get(chat.id)?.entries.map((entry) => entry.content)).to.deep.equal(['first', 'answer 1', 'second', 'answer 2']);
+  });
+
+  it('queues a send that lands while the turn of the chat still reads its settings, so one turn runs', async () => {
+    // The first read of the registry waits for the gate, so the start of the first turn sits still.
+    let openGate: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    const slow = new WorkspaceSettingsStore(backend);
+    const read = WorkspaceSettingsStore.prototype.loadProviderRegistry.bind(slow);
+    let first = true;
+    slow.loadProviderRegistry = async () => {
+      if (first) {
+        first = false;
+        await gate;
+      }
+      return read();
+    };
+    engine = await open({ settings: slow });
+    const held = heldOnce();
+    script = held;
+    const chat = engine.create();
+    engine.remoteSend(chat.fileId, 'first');
+    engine.remoteSend(chat.fileId, 'second');
+    // The chat counts as busy before its turn registers.
+    expect(engine.isRunning(chat.id)).to.equal(true);
+    openGate();
+    await waitFor(() => held.requests.length === 1);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    // One turn runs, and the second message waits behind it as a queued entry beside the first.
+    expect(held.requests).to.have.lengthOf(1);
+    expect(engine.get(chat.id)?.entries.map((entry) => (entry.queued ? `${entry.role}:queued` : entry.role)).sort()).to.deep.equal([
+      'assistant',
+      'user',
+      'user:queued',
+    ]);
+    held.release();
+    await waitFor(() => !engine.isRunning(chat.id));
+    expect(held.requests).to.have.lengthOf(2);
     expect(engine.get(chat.id)?.entries.map((entry) => entry.content)).to.deep.equal(['first', 'answer 1', 'second', 'answer 2']);
   });
 

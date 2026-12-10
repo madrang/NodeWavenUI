@@ -15,6 +15,12 @@
   --error: #8e1f1a;
   /* The strong accent fills what carries text, with contrast headroom over the plain accent. */
   --accent-strong: #17603a;
+  /* The state colors name what a state paints: a done state and an added line read the ok color, a queued state and
+     a warning read the warning color. The ok color is the teal, because a green would sit too close to the accent.
+     The border of the controls reads stronger than the border of the cards. */
+  --ok: #0d7287;
+  --warning: #8e5e0c;
+  --border-strong: #6a9070;
   /* The categorical palette of the Graphs window: distinct dark hues that never reuse the semantic colors.
      The muted gray stands last, because a green would sit too close to the accent. */
   --chart-1: #1a6940;

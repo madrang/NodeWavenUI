@@ -143,7 +143,9 @@
 
 /* The tone colors a pill and a chip the same way. The waiting tone takes the tint of the accent:
    the accent keeps its contrast on that tint in every palette. The other tones stay on the plain
-   card, each in its color on a border of its color mixed with the border of the theme. */
+   card, each in its color on a border of its color mixed with the border of the theme. A queued
+   state reads the warning color and a done state the ok color of the theme. A theme that sets
+   neither keeps the chart colors. */
 .rail-card-status[data-tone='waiting'],
 .rail-card-chip[data-tone='waiting'] {
   color: var(--accent);
@@ -159,14 +161,14 @@
 
 .rail-card-status[data-tone='queued'],
 .rail-card-chip[data-tone='queued'] {
-  color: var(--chart-3);
-  border-color: color-mix(in srgb, var(--chart-3) 45%, var(--border));
+  color: var(--warning, var(--chart-3));
+  border-color: color-mix(in srgb, var(--warning, var(--chart-3)) 45%, var(--border));
 }
 
 .rail-card-status[data-tone='done'],
 .rail-card-chip[data-tone='done'] {
-  color: var(--chart-2);
-  border-color: color-mix(in srgb, var(--chart-2) 45%, var(--border));
+  color: var(--ok, var(--chart-2));
+  border-color: color-mix(in srgb, var(--ok, var(--chart-2)) 45%, var(--border));
 }
 
 .rail-card-status[data-tone='failed'],

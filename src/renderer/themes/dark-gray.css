@@ -12,7 +12,7 @@
   --border: #505969;
   --accent: #b8beca;
   --on-accent: #15181d;
-  --error: #ff8181;
+  --error: #ff8787;
   /* The silver accent marks and reads between the text and the muted color in lightness. The strong accent is the
      brighter silver that fills what carries text, and its dark text keeps the contrast. */
   --accent-strong: #d8dce6;
@@ -24,4 +24,14 @@
   --chart-4: #b58cff;
   --chart-5: #4fc3d9;
   --chart-6: #f07fb0;
+}
+
+/* The state colors and the control border sit in the themed block alone, so the bare root leaves them unset: a
+   user theme that sets none of the three keeps the fallbacks of the rules that read them, its chart colors and
+   its plain border. A done state and an added line read the ok color, a queued state and a warning the warning
+   color. The border of the controls reads stronger than the border of the cards. */
+:root[data-theme='dark-gray'] {
+  --ok: #3dd68c;
+  --warning: #e8b34b;
+  --border-strong: #687489;
 }

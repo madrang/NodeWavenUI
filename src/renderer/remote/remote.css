@@ -1,9 +1,6 @@
 /* The phone page of the remote control. It carries the design vocabulary of the main app: the
-   default dark-gray palette, the chat bubbles of the workspace, and the shared text stack for the
-   markdown replies and the patch diffs. Compact and touch first. */
-:root {
-  --ok: #3fb26a;
-}
+   theme palette of the workspace, the chat bubbles of the workspace, and the shared text stack for
+   the markdown replies and the patch diffs. Compact and touch first. */
 
 * {
   box-sizing: border-box;
@@ -114,16 +111,19 @@ body:has(#login:not([hidden])) .rail-tabbar {
   margin-left: auto;
 }
 
+/* The connection state reads the state colors of the theme: the ok color online, the warning color
+   while the page reconnects, and the error color offline. A theme that sets no state color keeps
+   the chart colors. */
 #remote-settings-button.online {
-  color: var(--ok);
+  color: var(--ok, var(--chart-2));
 }
 
 #remote-settings-button.reconnecting {
-  color: var(--warning, #d97706);
+  color: var(--warning, var(--chart-3));
 }
 
 #remote-settings-button.offline {
-  color: var(--error, #ef4444);
+  color: var(--error);
 }
 
 /* The settings panel of the remote client: a card at the top right, under its gear. */
@@ -155,15 +155,35 @@ body:has(#login:not([hidden])) .rail-tabbar {
 }
 
 .remote-settings-dot.online {
-  background: var(--ok);
+  background: var(--ok, var(--chart-2));
 }
 
 .remote-settings-dot.reconnecting {
-  background: var(--warning, #d97706);
+  background: var(--warning, var(--chart-3));
 }
 
 .remote-settings-dot.offline {
-  background: var(--error, #ef4444);
+  background: var(--error);
+}
+
+/* The error line of the remote view: the message of the action that failed, over the top of the
+   page in every tab. The status line of the login view stays hidden while the remote view shows,
+   so the view holds its own line. */
+#remote-error {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 30;
+  padding: 10px 12px;
+  border: 1px solid var(--error);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  word-break: break-word;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+  cursor: pointer;
 }
 
 .remote-settings-toggle {
@@ -179,14 +199,15 @@ body:has(#login:not([hidden])) .rail-tabbar {
   padding: 0;
 }
 
-/* Controls: the base control styles of the app, with touch padding. */
+/* Controls: the base control styles of the app, with touch padding. The boundary reads the control
+   border of the theme. */
 input,
 button,
 select {
   font: inherit;
   padding: 10px 14px;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong, var(--border));
   background: var(--field);
   color: var(--text);
 }
@@ -717,7 +738,7 @@ body.rail-open #rail-scrim {
   font-weight: 600;
   color: var(--muted);
   background: none;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong, var(--border));
   border-radius: 999px;
   padding: 6px 12px;
 }

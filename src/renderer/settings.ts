@@ -1319,17 +1319,43 @@ export class SettingsView {
     for (const theme of THEMES) {
       const option = document.createElement('option');
       option.value = theme.id;
-      option.textContent = theme.label;
+      // The popup of a select is a native widget, so the mark of a palette under the floor rides
+      // the label of its option.
+      option.textContent = theme.contrast?.failures.length ?
+        `${theme.label} — ${translateMessage('settings', 'workspaceSection', 'themeLowContrast')}` :
+        theme.label;
       themeSelect.append(option);
     }
     themeSelect.value = themeId;
+    this.showThemeContrast(themeId);
     themeSelect.addEventListener('change', () => {
       applyTheme(themeSelect.value);
+      this.showThemeContrast(themeSelect.value);
       this.store.saveThemePreference(themeSelect.value).catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         log.settings.warning(`the theme choice could not be saved: ${message}`);
       });
     });
+  }
+
+  /** Lists under the theme selector the pairs of one theme that read under the palette floor. The note hides when the theme clears the floor or holds no verdict. */
+  private showThemeContrast(themeId: string): void {
+    const note = requireElement<HTMLElement>('#theme-contrast-note');
+    const failures = THEMES.find((theme) => theme.id === themeId)?.contrast?.failures ?? [];
+    note.hidden = failures.length === 0;
+    note.replaceChildren(
+      document.createTextNode(translateMessage('settings', 'workspaceSection', 'themeContrastHead')),
+      ...failures.map((failure) => {
+        const line = document.createElement('div');
+        line.textContent = translateMessage('settings', 'workspaceSection', 'themeContrastLine', {
+          contrastProperty: failure.subject,
+          contrastBackground: translateMessage('settings', 'workspaceSection', 'contrastBackgrounds', failure.background),
+          contrastRatio: failure.ratio.toFixed(2),
+          contrastFloor: failure.floor.toFixed(2),
+        });
+        return line;
+      }),
+    );
   }
 
   /** Loads the frame mode of the workspace and wires the frame dropdown of the settings pane.

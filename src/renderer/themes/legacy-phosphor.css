@@ -11,9 +11,15 @@
   --border: #694e17;
   --accent: #45e066;
   --on-accent: #0a1408;
-  --error: #ff5540;
+  --error: #ff5d49;
   /* The strong accent fills what carries text. Its dark text keeps the contrast through the darker green. */
   --accent-strong: #2fc253;
+  /* The state colors name what a state paints: a done state and an added line read the ok color, the pale green of
+     the chart palette, and a queued state and a warning read the amber. The border of the controls reads stronger than
+     the border of the cards. */
+  --ok: #a4e57c;
+  --warning: #e8b34b;
+  --border-strong: #82611c;
   /* The categorical palette of the Graphs window. It stays inside the green-and-amber family of the theme,
      so a chart keeps the phosphor look while its series stay distinct. */
   --chart-1: #45e066;

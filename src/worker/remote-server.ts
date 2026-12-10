@@ -45,6 +45,14 @@ import {
 /** Generates the self-signed certificate of the remote server. */
 type CertificateGenerator = (addresses: readonly string[]) => Promise<{ cert: string; key: string }>;
 
+/** The refusal of one call of the page: the status line the page reads. A call of another shape,
+ * or one the core refuses, answers with its own status, so it never reads like a server failure. */
+class RemoteRefusal extends Error {
+  constructor(readonly status: number, readonly text: string) {
+    super(text);
+  }
+}
+
 /** Builds the pairing QR code image of one address. */
 type QrBuilder = (text: string) => Promise<string>;
 
@@ -371,6 +379,11 @@ export class RemoteServer {
           response.end(error.text);
           return;
         }
+        if (error instanceof RemoteRefusal && !response.destroyed) {
+          response.writeHead(error.status, { 'content-type': 'text/plain' });
+          response.end(error.text);
+          return;
+        }
         const message = error instanceof Error ? error.message : String(error);
         log.worker.warning(`the remote request "${request.url}" failed: ${message}`);
         if (!response.headersSent) {
@@ -618,7 +631,8 @@ export class RemoteServer {
     const fromUserFolder = userTheme.startsWith(`${join(this.appRoot, USER_THEMES_FOLDER)}${sep}`) && existsSync(userTheme);
     const root = fromUserFolder ? this.appRoot : core ? join(this.appRoot, 'dist') : shared ? join(this.appRoot, 'dist', 'renderer') : base;
     const resolved = normalize(join(root, relative));
-    if (!resolved.startsWith(`${root}/`) || !existsSync(resolved)) {
+    // `normalize` writes the separator of the platform, so the containment check reads it too.
+    if (!resolved.startsWith(`${root}${sep}`) || !existsSync(resolved)) {
       return false;
     }
     response.writeHead(200, {
@@ -891,13 +905,13 @@ export class RemoteServer {
       const call = (body ?? {}) as Record<string, unknown>;
       const numericId = (callName: string): number => {
         if (typeof call.id !== 'number') {
-          throw new Error(`The ${callName} needs a numeric id.`);
+          throw new RemoteRefusal(400, `The ${callName} needs a numeric id.`);
         }
         return call.id;
       };
       const textId = (callName: string): string => {
         if (typeof call.id !== 'string' || call.id.length === 0) {
-          throw new Error(`The ${callName} needs a text id.`);
+          throw new RemoteRefusal(400, `The ${callName} needs a text id.`);
         }
         return call.id;
       };
@@ -991,7 +1005,7 @@ export class RemoteServer {
       if (path === '/api/task/answer') {
         // The answer of the operator goes to the engine, which hands it to the session of the task.
         if (typeof call.id !== 'string' || call.id.length === 0 || typeof call.answer !== 'string' || call.answer.length === 0) {
-          throw new Error('The answer call needs a task id and an answer.');
+          throw new RemoteRefusal(400, 'The answer call needs a task id and an answer.');
         }
         await this.state.answerTask(call.id, call.answer);
         this.answerJson(response, { ok: true });
@@ -999,7 +1013,7 @@ export class RemoteServer {
       }
       if (path === '/api/task/retry') {
         if (typeof call.id !== 'string' || call.id.length === 0 || (call.mode !== 'session' && call.mode !== 'new-session')) {
-          throw new Error('The retry call needs a task id and a dispatch mode.');
+          throw new RemoteRefusal(400, 'The retry call needs a task id and a dispatch mode.');
         }
         // The phone retries a task on the session the call names. The engine returns the task and
         // the children it failed to the queue.
@@ -1071,14 +1085,21 @@ export class RemoteServer {
         return;
       }
       if (path === '/api/chat/create') {
-        this.answerJson(response, this.state.createChat(typeof call.taskId === 'string' ? call.taskId : undefined));
+        // The core refuses a task that is missing or is no draft. The reason reaches the page.
+        let chat: unknown;
+        try {
+          chat = this.state.createChat(typeof call.taskId === 'string' ? call.taskId : undefined);
+        } catch (error) {
+          throw new RemoteRefusal(400, error instanceof Error ? error.message : String(error));
+        }
+        this.answerJson(response, chat);
         return;
       }
       if (path === '/api/chat/send') {
         const text = call.text;
         // An empty text sends on a chat that waits for a task: the brief of the task is its message.
         if (typeof text !== 'string') {
-          throw new Error('The send call needs a text.');
+          throw new RemoteRefusal(400, 'The send call needs a text.');
         }
         // The picks reach a first send. A missing one keeps the default of the workspace.
         // The system prompt pick is the list of the source ids: an empty list is the none pick, and a
@@ -1095,7 +1116,7 @@ export class RemoteServer {
       if (path === '/api/chat/send-now') {
         // The entry index is the index of the entry in the session the page rendered.
         if (typeof call.fileId !== 'string' || call.fileId.length === 0 || typeof call.index !== 'number') {
-          throw new Error('The send-now call needs a session file id and an entry index.');
+          throw new RemoteRefusal(400, 'The send-now call needs a session file id and an entry index.');
         }
         await this.state.sendChatNow(call.fileId, call.index);
         this.answerJson(response, { ok: true });
@@ -1113,7 +1134,7 @@ export class RemoteServer {
       if (path === '/api/chat/close') {
         const fileId = call.fileId;
         if (typeof fileId !== 'string' || fileId.length === 0) {
-          throw new Error('The close call needs a session file id.');
+          throw new RemoteRefusal(400, 'The close call needs a session file id.');
         }
         this.state.closeChat(fileId);
         this.answerJson(response, { ok: true });

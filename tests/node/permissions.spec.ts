@@ -4,8 +4,13 @@
  */
 
 import { expect } from 'chai';
-import { decidePermission, matchingRule, outranks, principalLevel } from '../../dist/shared/permissions.js';
-import { agentToolRule } from '../../dist/renderer/agent-tools.js';
+import {
+  agentToolRule,
+  decidePermission,
+  matchingRule,
+  outranks,
+  principalLevel,
+} from '../../dist/shared/permissions.js';
 import type { PermissionRule, PermissionTarget } from '../../dist/shared/permissions.js';
 
 /** One rule with test defaults, so each case states only what it varies. */

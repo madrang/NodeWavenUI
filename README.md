@@ -78,7 +78,7 @@ The full source layout lives in [`src/renderer/docs/project-layout.md`](src/rend
 - Each context gets its own tsconfig, listed in the root solution. `tsc -b` type-checks every referenced project.
 - Validate values that do not come from the type system (DOM events, files) with runtime guards at module boundaries.
 - Imports use explicit `.js` extensions.
-- The app owns its theme palette: one CSS file per theme under `src/renderer/themes/`, chosen per workspace through the registry in `theme.ts`. `applyTheme` mirrors the applied id into local storage, so app pages like the Graphs window follow the active theme.
+- The app owns its theme palette: one CSS file per theme under `src/renderer/themes/`, chosen per workspace through the registry in `theme.ts`. The registry also reads user themes from the `themes/` folder in the app root. `themes/neon-dusk.css` is a commented starter for a theme of your own: copy it, rename the copy, and edit the values. `applyTheme` mirrors the applied id into local storage, so app pages like the Graphs window follow the active theme.
 - Plugin UI is data: a plugin carries `PluginFieldDefinition` fields, `plugin-fields.ts` renders them, and `readConfiguration` validates the values. Every surface shows the same controls for the same plugin.
 
 ## Status

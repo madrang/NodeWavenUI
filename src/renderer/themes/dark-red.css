@@ -14,6 +14,13 @@
   --error: #ff8d80;
   /* The strong accent fills what carries text, where the plain accent misses the contrast bar. */
   --accent-strong: #b83f36;
+  /* The state colors name what a state paints: a done state and an added line read the ok color, a queued state and
+     a warning read the warning color. The border of the controls reads stronger than the border of the cards. */
+  --ok: #3dd68c;
+  --warning: #e8b34b;
+  --border-strong: #815e67;
+  /* The strong accent sits close to the card surface, so a latched pill takes a ring in the color of its label. */
+  --latched-ring: #ffffff;
   /* The categorical palette of the Graphs window: distinct hues that never reuse the semantic colors.
      The muted gray stands last, because a pink would sit too close to the accent. */
   --chart-1: #e67f77;

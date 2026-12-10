@@ -27,7 +27,8 @@
   color: var(--text);
 }
 
-/* The collapsed activity tail: the latest reasoning words, faded, clipped to one line. */
+/* The collapsed activity tail: the latest reasoning words, clipped to one line. The tail keeps the
+   full muted color, so it reads at the contrast of the palette. */
 .reasoning-tail {
   flex: 1;
   min-width: 0;
@@ -35,7 +36,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: color-mix(in srgb, var(--muted) 85%, transparent);
+  color: var(--muted);
 }
 
 /* An open disclosure shows the full reasoning, so the tail hides. */
@@ -347,7 +348,7 @@ json-viewer {
   font: inherit;
   color: var(--text);
   background: var(--field);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong, var(--border));
   border-radius: 6px;
   padding: 4px 8px;
 }

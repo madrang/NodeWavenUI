@@ -52,18 +52,29 @@
   padding: 0;
 }
 
-/* The scroll area of the messages. It also anchors the jump-down arrow, which floats over
-   the bottom right of the list instead of reserving a band above the composer. */
+/* The frame of the message area. It anchors the jump-down arrow, which floats over the bottom
+   center of the area instead of reserving a band above the composer. The frame does not scroll,
+   so the arrow stays put. */
 .chat-scroll {
   position: relative;
   flex: 1;
   min-height: 0;
 }
 
-#chat-messages {
+/* The one scroller of the chat column: the messages, then the permission bar at their end, the way
+   the phone page lays its chat out. The bar has no height cap, so a long card fills the area, one
+   scroll reads the messages before it, and the composer never leaves the column. */
+#chat-scroll-area {
   height: 100%;
-  box-sizing: border-box;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+#chat-messages {
+  /* The list fills the room the bar leaves and never shrinks below its entries. */
+  flex: 1 0 auto;
+  box-sizing: border-box;
   list-style: none;
   margin: 0;
   padding: 12px;
@@ -450,7 +461,9 @@ li:focus-within > .message-actions {
   margin-bottom: 0;
 }
 
+/* The permission bar ends the message area, closed on the composer. */
 #permission-requests {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -595,7 +608,7 @@ permission-request {
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong, var(--border));
   border-radius: 50%;
   background: var(--surface);
   color: var(--muted);
@@ -635,7 +648,7 @@ permission-request {
 /* The send-now control of a queued message: quiet until hovered, like the message actions. */
 .queued-send-now {
   margin-left: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong, var(--border));
   border-radius: 6px;
   background: var(--surface);
   color: var(--muted);

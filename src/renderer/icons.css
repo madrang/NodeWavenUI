@@ -87,13 +87,16 @@
   height: 12px;
 }
 
+/* The access indicator reads the state colors: an allowed path the ok color, a path that asks
+   the warning color, a refused path the error color. A theme that sets no state color keeps the
+   chart colors. */
 .rail-access[data-access='allow'] {
-  color: var(--chart-2);
+  color: var(--ok, var(--chart-2));
 }
 
 .rail-access[data-access='ask-write'],
 .rail-access[data-access='ask'] {
-  color: var(--chart-3);
+  color: var(--warning, var(--chart-3));
 }
 
 .rail-access[data-access='deny'] {

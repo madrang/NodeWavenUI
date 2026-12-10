@@ -95,7 +95,9 @@ export async function openEditorView(
 
   const frame = document.createElement('iframe');
   frame.src = EDITOR_PAGE;
-  /** Runs one save: the buffer text lands in the file, and the dirty mark clears. */
+  /** Runs one save: the buffer text lands in the file, and the dirty mark clears. The file must
+   * still hold the text the view read or last saved: a change that landed under the view stays,
+   * and the save stops, the way a stale digest refuses a write on the phone page. */
   const runSave = async (): Promise<void> => {
     const editor = (frame.contentWindow as EditorPage | null)?.nodewavenEditor;
     if (!editor) {
@@ -107,6 +109,11 @@ export async function openEditorView(
       return;
     }
     try {
+      const onDisk = await readTextFile(path);
+      if (onDisk !== savedText) {
+        status.textContent = 'The save stopped: the file changed on disk since the view read it. Reopen it to see the change.';
+        return;
+      }
       await writeTextFile(path, current);
       savedText = current;
       workarea.setLabel(viewId, name);

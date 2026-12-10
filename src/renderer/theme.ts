@@ -5,7 +5,9 @@
  * "my-color" and must set the palette variables under `:root[data-theme='my-color']` (see the built-in
  * files for the variable list). Every text color of the built-in palettes reads at 4.5:1 or more on the
  * page, the surface, the field, and the tints of its own color. The border reads at 2.5:1 on the page.
- * A user file named like a built-in overrides it. The workspace settings
+ * The registry checks every theme file it reads against the palette floor (`src/shared/palette-contrast.ts`),
+ * and the settings pane marks a theme whose palette reads under it. A user file named like a built-in
+ * overrides it. The workspace settings
  * store holds the chosen theme id, and an absent or unknown id falls back to "dark-gray". No platform
  * API for system colors exists, so the app owns its palette. Every page calls `initializeTheme` before
  * it renders, because the discovery reads the filesystem over the bridge. The native UI of the app
@@ -14,6 +16,7 @@
  */
 
 import { readBridge } from '../shared/bridge.js';
+import { checkPaletteContrast, PALETTE_FLOOR, readPaletteColors, type PaletteContrast } from '../shared/palette-contrast.js';
 import { BUILT_IN_THEMES_FOLDER, DEFAULT_THEME_ID, USER_THEMES_FOLDER } from '../shared/themes.js';
 import { joinPath, listDirectoryNames, readTextFile } from './file-system.js';
 import { log } from './logger.js';
@@ -23,6 +26,13 @@ import { readAppRootPath } from './node-context.js';
 export interface ThemeDefinition {
   readonly id: string;
   readonly label: string;
+  /**
+   * The verdict of the palette file against the palette floor: the pairs that read under it, and
+   * none when the palette clears it. `initializeTheme` sets it for every file it reads. Null means
+   * that the file holds no palette the check can read. It stays absent for a theme whose file the
+   * page links already.
+   */
+  contrast?: PaletteContrast | null;
 }
 
 /** One discovered theme: the id, the label, the absolute file it came from, and whether the user folder owns it. */
@@ -178,6 +188,10 @@ export async function initializeTheme(): Promise<void> {
     if (!text) {
       log.theme.warning(`the theme file "${theme.file}" could not be loaded.`);
       continue;
+    }
+    const registered = THEMES.find((entry) => entry.id === theme.id);
+    if (registered) {
+      registered.contrast = checkPaletteContrast(readPaletteColors(text), PALETTE_FLOOR);
     }
     const style = document.createElement('style');
     style.dataset.themeFile = name;

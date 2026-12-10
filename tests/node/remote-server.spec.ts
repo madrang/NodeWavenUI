@@ -4,7 +4,8 @@
  * from the tree, cap the file size, and answer 404 for a missing file or a folder. A read carries
  * the digest of the bytes of the file, and a write that carries another digest answers 409. The
  * state snapshot carries the jobs, the job routes reach the state providers, and the task update
- * route reads the edit through the guard of the contract. The state snapshot carries the theme of
+ * route reads the edit through the guard of the contract. A call of another shape, and a chat
+ * create the core refuses, answer 400. The state snapshot carries the theme of
  * the workspace, the `themes/` route serves a user theme file over the built-in file of its name,
  * and a saved choice reaches the event stream as a `theme` event.
  */
@@ -768,6 +769,36 @@ describe('the remote control server', () => {
   it('refuses a stop call without a session file id, before the provider runs.', async () => {
     const response = await send('/api/chat/stop', { method: 'POST', body: JSON.stringify({}) });
     expect(response.status).to.equal(400);
+    expect(state.calls).to.deep.equal([]);
+  });
+
+  it('answers 400 with the reason of a chat create the core refuses, so the refusal never reads like a server failure.', async () => {
+    state.createChat = () => {
+      throw new Error('The task task-done is missing or is no draft, so no chat can wait for it.');
+    };
+    const response = await send('/api/chat/create', { method: 'POST', body: JSON.stringify({ taskId: 'task-done' }) });
+    expect(response.status).to.equal(400);
+    expect(await response.text()).to.equal('The task task-done is missing or is no draft, so no chat can wait for it.');
+  });
+
+  it('answers 400 to a call of another shape, before the provider runs.', async () => {
+    const shaped: readonly (readonly [string, string])[] = [
+      ['/api/patch/apply', '{}'],
+      ['/api/patch/deny', JSON.stringify({ id: 'patch-1' })],
+      ['/api/patch/dismiss', '{}'],
+      ['/api/task/accept', JSON.stringify({ id: 7 })],
+      ['/api/task/return', '{}'],
+      ['/api/task/cancel', '{}'],
+      ['/api/task/answer', JSON.stringify({ id: 'task-1' })],
+      ['/api/task/retry', JSON.stringify({ id: 'task-1', mode: 'later' })],
+      ['/api/chat/send', '{}'],
+      ['/api/chat/send-now', JSON.stringify({ fileId: 'chat-file-1' })],
+      ['/api/chat/close', '{}'],
+    ];
+    for (const [path, body] of shaped) {
+      const response = await send(path, { method: 'POST', body });
+      expect(response.status, `${path} ${body}`).to.equal(400);
+    }
     expect(state.calls).to.deep.equal([]);
   });
 });

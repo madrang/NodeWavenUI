@@ -169,6 +169,8 @@ export class MainApp implements McpSessionSink {
   private readonly paneSettings = requireElement<HTMLElement>('#pane-settings');
   private readonly paneChat = requireElement<HTMLElement>('#pane-chat');
   private readonly chatMessages = requireElement<HTMLOListElement>('#chat-messages');
+  /** The one scroller of the chat column: the messages, then the permission bar. */
+  private readonly chatScroll = requireElement<HTMLElement>('#chat-scroll-area');
   private readonly chatForm = requireElement<HTMLFormElement>('#chat-form');
   private readonly chatInput = requireElement<HTMLTextAreaElement>('#chat-input');
   private readonly chatAttachments = requireElement<HTMLElement>('#chat-attachments');
@@ -385,11 +387,11 @@ export class MainApp implements McpSessionSink {
     });
     // The chat view scrolls to the latest message only while it sits at the bottom.
     // A scroll away from the end unpins it, and the arrow above the input jumps back.
-    this.chatMessages.addEventListener('scroll', () => {
+    this.chatScroll.addEventListener('scroll', () => {
       this.updateChatPinned();
     });
     this.chatJumpDown.addEventListener('click', () => {
-      this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+      this.chatScroll.scrollTop = this.chatScroll.scrollHeight;
     });
     this.chatInput.addEventListener('paste', (event) => {
       const files = imageFilesOf(event.clipboardData?.files ?? null);
@@ -584,10 +586,11 @@ export class MainApp implements McpSessionSink {
     this.fire('the chat notification', this.chats.notify(chat.id, text));
   }
 
-  /** Renders the pending permission requests of the active chat tab above the chat input.
+  /** Renders the pending permission requests of the active chat tab at the end of the message area.
    * The host tab shows every host session's requests, a plain chat tab shows the requests its own
    * chat agent turn made: parallel turns attribute their requests to the chat that sent them.
-   * Requests of the other tabs stay behind them; the bar names them, so a waiting request is never invisible. */
+   * Requests of the other tabs stay behind them; the bar names them, so a waiting request is never invisible.
+   * The area stays at its end while the user sat there, so the buttons of a card that joined show at once. */
   private renderPermissionRequests(): void {
     const gate = this.permissionGate;
     if (!gate) {
@@ -595,6 +598,8 @@ export class MainApp implements McpSessionSink {
       this.permissionRequests.hidden = true;
       return;
     }
+    // The pin reads before the bar changes: a card that joins moves the end of the area.
+    const pinned = this.chatPinned;
     const chat = this.activeChat();
     const hostTabActive = Boolean(chat?.isMcpHostLog);
     const all = gate.pendingRequests();
@@ -646,6 +651,9 @@ export class MainApp implements McpSessionSink {
       this.permissionRequests.append(notice);
     }
     this.permissionRequests.hidden = this.permissionRequests.childElementCount === 0;
+    if (pinned) {
+      this.chatScroll.scrollTop = this.chatScroll.scrollHeight;
+    }
   }
 
   private async send(): Promise<void> {
@@ -965,15 +973,15 @@ export class MainApp implements McpSessionSink {
 
   /** Recomputes the pinned state from the scroll position and shows or hides the jump-down arrow. */
   private updateChatPinned(): void {
-    const list = this.chatMessages;
-    this.chatPinned = list.scrollHeight - list.scrollTop - list.clientHeight <= CHAT_PIN_THRESHOLD;
+    const area = this.chatScroll;
+    this.chatPinned = area.scrollHeight - area.scrollTop - area.clientHeight <= CHAT_PIN_THRESHOLD;
     this.chatJumpDown.hidden = this.chatPinned;
   }
 
   /** Scrolls the latest message into view, but only while the view sits at the bottom. */
   private pinChatToBottom(): void {
     if (this.chatPinned) {
-      this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+      this.chatScroll.scrollTop = this.chatScroll.scrollHeight;
     }
   }
 
