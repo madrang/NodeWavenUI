@@ -149,7 +149,7 @@ vite.config.ts.timestamp-*
 .turbo
 
 # Local agent tooling
-AGENTS.md
+/AGENTS.md
 .zcode/
 
 # The Jasmine browser bundle, copied into the selftest plugin at build time

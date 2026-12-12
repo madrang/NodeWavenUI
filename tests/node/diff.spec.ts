@@ -1,11 +1,12 @@
 /**
  * Specs for the diff model: a unified diff reads into its file head, hunk heads, and lines, each
  * with its marker and its text without the marker, and a section that names no file falls back to
- * the given path.
+ * the given path. The head of a move names both of its paths, and the change line names each
+ * change of a patch.
  */
 
 import { expect } from 'chai';
-import { readDiff } from '../../dist/renderer/text/diff.js';
+import { describeChange, readDiff } from '../../dist/renderer/text/diff.js';
 
 const PATCH = [
   '--- a/src/app.ts',
@@ -41,4 +42,42 @@ describe('the diff model', () => {
       { kind: 'add', marker: '+', text: 'new' },
     ]);
   });
+
+  it('reads the head of a move as the path the file moves from and the one it moves to', () => {
+    // A move that changes no line holds no hunk, so its head is the whole diff.
+    const move = ['--- src/app.ts', '+++ lib/app.ts'].join('\n');
+    expect(readDiff(move, '/work/src/app.ts')).to.deep.equal([
+      { kind: 'file', marker: '', text: 'src/app.ts → lib/app.ts' },
+    ]);
+  });
+});
+
+/** One change of a patch and the line the review shows for it. */
+const CHANGE_LINES: ReadonlyArray<{
+  readonly name: string;
+  readonly patch: { readonly path: string; readonly change?: string; readonly target?: string | null };
+  readonly line: string;
+}> = [
+  { name: 'a record that stores no change', patch: { path: '/work/note.txt' }, line: '/work/note.txt' },
+  { name: 'an edit', patch: { path: '/work/note.txt', change: 'edit', target: null }, line: '/work/note.txt' },
+  { name: 'a creation', patch: { path: '/work/new.txt', change: 'create' }, line: 'Create /work/new.txt as an empty file' },
+  { name: 'a deletion', patch: { path: '/work/old.txt', change: 'delete' }, line: 'Delete /work/old.txt' },
+  {
+    name: 'a move',
+    patch: { path: '/work/a.ts', change: 'move', target: '/work/lib/b.ts' },
+    line: 'Move /work/a.ts to /work/lib/b.ts',
+  },
+  {
+    name: 'a copy',
+    patch: { path: '/work/copy.ts', change: 'copy', target: '/work/a.ts' },
+    line: 'Copy /work/a.ts to /work/copy.ts',
+  },
+];
+
+describe('the change line of one patch', () => {
+  for (const { name, patch, line } of CHANGE_LINES) {
+    it(`names ${name}`, () => {
+      expect(describeChange(patch)).to.equal(line);
+    });
+  }
 });

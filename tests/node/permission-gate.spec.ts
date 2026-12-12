@@ -1,8 +1,8 @@
 /**
  * Specs for the permission gate of the worker core: a remembered workspace choice stores a rule
  * that covers the call the card showed and nothing wider, a remembered chat choice stays in the
- * memory of the gate for that chat and that call alone and dies with the chat, and a stored deny
- * holds under a remembered chat allow.
+ * memory of the gate for that chat and that call alone and dies with the chat, a stored deny
+ * holds under a remembered chat allow, and the gate reads the stored rules after its ready.
  */
 
 import { expect } from 'chai';
@@ -12,9 +12,11 @@ import type { PermissionRule, PermissionTarget } from '../../dist/shared/permiss
 /** A rule store that keeps its saves in memory and counts them. */
 class MemoryStore {
   rules: PermissionRule[] = [];
+  loads = 0;
   saves = 0;
 
   async loadPermissionRules(): Promise<readonly PermissionRule[]> {
+    this.loads += 1;
     return this.rules;
   }
 
@@ -37,6 +39,24 @@ describe('the permission gate', () => {
   beforeEach(() => {
     store = new MemoryStore();
     gate = new WorkerPermissionGate(store, () => {});
+  });
+
+  it('reads the stored rules after its ready, and loads them once', async () => {
+    const stored: PermissionRule = {
+      id: 'allow-read',
+      enabled: true,
+      principal: 'agent',
+      resource: 'tool',
+      actions: ['read'],
+      effect: 'allow',
+    };
+    store.rules = [stored];
+    // The gate holds no rule before the load, so a reader that does not wait reads an empty list.
+    expect(gate.listRules()).to.deep.equal([]);
+    await gate.ready();
+    expect(gate.listRules()).to.deep.equal([stored]);
+    await gate.ready();
+    expect(store.loads).to.equal(1);
   });
 
   it('stores a remembered allow of one run as that command line only', async () => {

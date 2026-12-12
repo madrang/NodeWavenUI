@@ -207,8 +207,9 @@ interface ChatConnection {
 }
 
 /** The tools a task session keeps once a limit wraps its task up: it writes its work back and
- * settles the task. */
-const TASK_WRITEBACK_TOOLS: readonly string[] = ['tasks', 'write', 'files'];
+ * settles the task. The reads stay, so the session can check its work before it writes back. The
+ * file management leaves: a wrap-up moves no file. */
+const TASK_WRITEBACK_TOOLS: readonly string[] = ['tasks', 'write', 'read'];
 
 /** The rounds a wrap-up may spend before the limit ends the task. */
 const TASK_WRAPUP_ROUNDS = 3;

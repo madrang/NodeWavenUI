@@ -11,11 +11,17 @@ The user can stop a running turn at any time (Stop beside Send): the in-flight r
 | Tool | Arguments | What it does |
 |---|---|---|
 | `evaluate` | `pageId`, `expression` | The same evaluation the MCP host runs, as the `agent` principal: JavaScript in a page. The first use on one page asks for approval, unless its tool rule allows it. |
-| `read` | `uri` | Reads one URI. See `harness:///nodewavenui/read-uris.md`. |
-| `files` | `action`, `path`, `startLine`, `endLine`, `pattern`, `maxResults` | Reads and discovers files. `read` returns the whole file or one line range, `grep` scans a regular expression over a path subtree, and `list` returns one directory level. A relative path joins the working folder of the chat, and a symlink reads as its target. The Known paths rules decide which paths need a card. |
+| `read` | `action`, `path`, `uri`, `cursor`, `startLine`, `endLine`, `lineNumber`, `searchText`, `windowSize`, `pattern`, `maxResults` | Reads files and URIs. Every action is a read. `read` returns one file whole, by pages, or one URI. See `harness:///nodewavenui/read-uris.md`. `lines` returns an exact line range, and each line carries its number. `window` returns a range of lines around a line number or around the first match of a `searchText`. A start line or a line number past the last line of the file refuses as a stale address. A file that holds no line answers `lines` and `window` with that fact alone. A `searchText` that sits nowhere starts the window at the first line, and the answer says so before its rows. `folder` lists the entries of one folder, and a glob `pattern` lists the files of the whole subtree that match it. `grep` scans a regular expression over one file or a folder subtree. A relative path joins the working folder of the chat, and a symlink reads as its target. Every read of a path answers from the file with the pending patches of the chat applied. The Known paths rules decide which paths need a card: a read of a path that no known path covers asks one card. |
+| `files` | `action`, `path`, `destination` | Proposes file management as patches that wait for the user review: `create` makes a new empty file, `delete` removes a file, `move` moves or renames a file to `destination`, and `copy` copies a file to `destination`. Nothing lands on disk until the user approves. The actions serve files, and `delete` and `copy` serve text files only. A destination that exists refuses. A path that a pending `delete` or `move` of the chat empties refuses `create`, and refuses as a destination, until that review applies. A file that no review created yet answers `delete` and `move` in place: `delete` withdraws the patch that creates the file, and `move` changes where that patch creates it. Each opens no patch of its own. A copy opens its own patch, and holds the file as the chat reads it, pending changes included. The chat must read an existing file before it changes it. The reply names the patch id. |
 | `write` | `action`, `path`, `text`, `oldText`, `newText`, `all`, `line`, `before` | Proposes file changes as patches that wait for the user review. `write` proposes the whole file text, `replace` changes one passage, and `insert` adds lines at an anchor. Nothing lands on disk until the user approves. The chat must read an existing file before it changes the file. The reply names the patch id. |
 | `tasks` | `action` and the arguments of the action | Manages the dispatchable task records of the workspace. See the Tasks section. |
 | `<label>.<tool>` | per the tool | Every MCP endpoint in Native mode contributes its tools under its sanitized label, for example `vault.search`. The first call of each tool asks for approval. |
+
+# File pages
+
+A read that can run long comes by pages: `read`, `lines`, `window`, and `folder`. A page holds at most 50000 characters of whole lines. A page before the last ends with a line that carries a cursor. Pass that cursor in `cursor` with the same call to read the next page. The cursor belongs to the call that printed it: the same action, path, pattern, and range.
+
+A file the chat changed reads as if the change landed. A written file reads with its patch. A file of a pending `delete` reads as absent, and a file of a pending `move` or `copy` reads at its new path. A write on the new path of a moved file joins the patch of the move. A `delete` of a file no review created yet withdraws its patch, and a `move` of that file changes where the patch creates it.
 
 # Images
 
@@ -58,7 +64,7 @@ The statuses, in life order, are `draft`, `queued`, `running`, `blocked`, `revie
 
 Only the session that runs a task completes it, fails it, proves its goals, writes its plan, or asks for it. The session and the chat that created the task may send into the task, cancel it, reopen it, retry it, set its goals, and read its transcript.
 
-A budget that runs low, or a time limit that passes, wraps the session up. The wrap-up keeps the `tasks`, `write`, and `files` tools. The task ends as `exhausted` or `timeout` unless the agent settles it. A turn that starts while the budget sits at its reserve runs as the wrap-up.
+A budget that runs low, or a time limit that passes, wraps the session up. The wrap-up keeps the `tasks`, `write`, and `read` tools, so the session can check its work and write it back. The task ends as `exhausted` or `timeout` unless the agent settles it. A turn that starts while the budget sits at its reserve runs as the wrap-up.
 
 A round that the provider fails retries on the same connection. Then the session moves to the next connection of its chain. Each connection of the chain retries the same way. When nothing remains, the task fails by its provider.
 

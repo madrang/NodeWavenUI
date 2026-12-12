@@ -648,6 +648,9 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
         replyError(id, 'The worker core holds no open storage.');
         return;
       }
+      // The gate loads its rules on first use. A reader that does not wait reads an empty list, and
+      // the page renders every agent tool on ask.
+      await gate.ready();
       replyValue(id, { pending: gate.pendingRequests(), rules: gate.listRules() } satisfies CorePermissionState);
       return;
     }
@@ -696,7 +699,10 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
       }
       replyValue(
         id,
-        await patches.propose(call.chatId, call.sessionFileId, call.path, call.oldText, call.proposedText),
+        await patches.propose(call.chatId, call.sessionFileId, call.path, call.oldText, call.proposedText, {
+          ...(call.change ? { change: call.change } : {}),
+          ...(call.target ? { target: call.target } : {}),
+        }),
       );
       return;
     }

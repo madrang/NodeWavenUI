@@ -29,6 +29,48 @@ body {
   outline-offset: 2px;
 }
 
+/* The scrollbars read in the palette of the workspace, like the app. A device with a fine pointer
+   takes the `::-webkit-scrollbar` parts of base.css. The parts make a classic bar that takes room on
+   the screen, so a touch device keeps the overlay scrollbar of its browser, and `scrollbar-color`
+   gives its thumb the color of the palette. Chromium drops the parts on an element that sets
+   `scrollbar-color`, so the two branches never meet. Firefox has no parts and reads the standard
+   pair. */
+@media (pointer: fine) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--border-strong, var(--border));
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-content;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--muted);
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    :root {
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong, var(--border)) transparent;
+    }
+  }
+}
+
+@media (pointer: coarse) {
+  :root {
+    scrollbar-color: var(--border-strong, var(--border)) transparent;
+  }
+}
+
 .status {
   color: var(--muted);
   font-size: 12px;
@@ -264,7 +306,8 @@ main#login > p.status {
   gap: 8px;
 }
 
-/* The remote view: one column under the bar, every section scrolling its own area. */
+/* The remote view: one column under the bar that fills the width of the screen, every section
+   scrolling its own area. */
 main#remote {
   --inset: 12px;
   flex: 1;
@@ -272,14 +315,13 @@ main#remote {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 640px;
-  margin: 0 auto;
   padding: var(--inset);
 }
 
 /* The tab strip: the tab vocabulary of the app, rounded tops that join the line below. The tabs the
    rail rows opened sit at the left and scroll sideways when they crowd, and the chats tab stays
-   pinned at the right with its even share of the strip. */
+   pinned at the right. It takes a quarter of the strip on a phone and stops at 180 px on a wide
+   screen. */
 nav {
   flex: none;
   display: flex;
@@ -310,6 +352,7 @@ nav > .chat-tab {
   flex: none;
   width: 26%;
   min-width: 92px;
+  max-width: 180px;
   padding: 8px 4px;
   border-radius: 8px 8px 0 0;
   background: color-mix(in srgb, var(--surface) 40%, transparent);
@@ -421,11 +464,13 @@ main#remote > section {
 }
 
 /* The body of one file tab: a pinned action bar over a scrollable file body. Unlike the header and
-   the tab strip, the bar stays pinned at the top while the file scrolls. */
+   the tab strip, the bar stays pinned at the top while the file scrolls. The tab spans the screen
+   edge to edge, like the tab strip above it. */
 main#remote > section.file-tab-section {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  margin-inline: calc(-1 * var(--inset));
 }
 
 .file-view-bar {
@@ -475,21 +520,25 @@ main#remote > section.file-tab-section {
   text-overflow: ellipsis;
 }
 
+/* The file body sits at the page inset, like the cards of the other tabs: the scroll area carries the
+   inset, and the body adds none. The edit area adds none either, so the text keeps its place when the
+   edit mode comes and goes. */
 .file-tab-scroll {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  padding: 0 var(--inset);
 }
 
 .file-view-card {
-  padding: 10px 12px;
+  padding: 10px 0;
 }
 
 .file-view-editor {
   display: block;
   width: 100%;
   min-height: 60vh;
-  padding: 10px 12px;
+  padding: 0;
   border: none;
   background: var(--bg);
   color: var(--text);

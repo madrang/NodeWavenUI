@@ -35,6 +35,7 @@ import {
   type RailState,
   type RailTone,
 } from '../rail-cards/card.js';
+import { describeChange } from '../text/diff.js';
 
 /** The slice of one pending ask the feed reads. */
 export interface RailAsk {
@@ -51,6 +52,10 @@ export interface RailPatch {
   readonly id: number;
   readonly path: string;
   readonly patch: string;
+  /** The change of the patch. A missing value is an edit of the content. */
+  readonly change?: string;
+  /** The destination of a move, or the source of a copy. */
+  readonly target?: string | null;
   readonly state: string;
   readonly createdAt: string;
   readonly resolvedAt?: string | null;
@@ -275,14 +280,29 @@ function patchPill(state: string): { readonly tone: RailTone; readonly status: s
   return { tone: patchTone(state), status: PATCH_LABELS[state] ?? 'Denied' };
 }
 
+/** The label of the chip of one patch change. An edit carries no chip: its line counts say it. */
+const CHANGE_LABELS: Readonly<Record<string, string>> = {
+  create: 'create',
+  copy: 'copy',
+  delete: 'delete',
+  move: 'move',
+};
+
 /** Reads one patch record as a feed row: the file as the title, the task the patch groups under
- * as the origin, and the lines it adds and removes as chips. */
+ * as the origin, the change as its first chip, and the lines it adds and removes as chips. A move
+ * titles with both of its names. */
 function patchEvent(record: RailPatch, task: { readonly title: string } | undefined): RailEvent {
   const counts = patchCounts(record.patch);
   const waiting = patchWaitsForReview(record.state);
   const stamp = record.resolvedAt ?? record.createdAt;
   const file = record.path.split('/').at(-1) ?? record.path;
+  const movedTo = record.change === 'move' && record.target ? record.target : null;
+  const subject = movedTo ? `${record.path} → ${movedTo}` : record.path;
   const chips: RailChip[] = [];
+  const change = record.change ? CHANGE_LABELS[record.change] : undefined;
+  if (change) {
+    chips.push({ text: change, title: describeChange(record) });
+  }
   if (counts.added > 0) {
     chips.push({ text: `+${counts.added}`, tone: 'done', title: `${counts.added} lines added` });
   }
@@ -293,8 +313,8 @@ function patchEvent(record: RailPatch, task: { readonly title: string } | undefi
     id: record.id,
     kind: 'patch',
     facts: {
-      title: file,
-      tip: tipOf(record.path, waiting ? 'Open the review of the patch.' : 'Open the read-only review of the resolved patch.'),
+      title: movedTo ? `${file} → ${movedTo.split('/').at(-1) ?? movedTo}` : file,
+      tip: tipOf(subject, waiting ? 'Open the review of the patch.' : 'Open the read-only review of the resolved patch.'),
       time: railTime(stamp),
       timeTitle: railTimeTitle(stamp),
       origin: task?.title ?? 'no task',

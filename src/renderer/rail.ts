@@ -170,14 +170,33 @@ function patchPill(state: string): { readonly tone: RailTone; readonly status: s
   return { tone: patchTone(state), status: translateMessage('rail', PATCH_PILL_KEYS[state] ?? 'patchDenied') };
 }
 
+/** The dictionary entry of the chip of one patch change, under `rail`. An edit carries no chip:
+ * its line counts say it. */
+const CHANGE_CHIP_KEYS: Readonly<Record<string, string>> = {
+  create: 'changeCreate',
+  copy: 'changeCopy',
+  delete: 'changeDelete',
+  move: 'changeMove',
+};
+
 /** Reads one patch record as a feed row: the file as the title, the task the patch groups under
- * as the origin, and the lines it adds and removes as chips. */
+ * as the origin, the change as its first chip, and the lines it adds and removes as chips. A move
+ * titles with both of its names. */
 function patchEvent(record: PatchRecord, task: { readonly title: string } | undefined): RailEvent {
   const counts = patchCounts(record.patch);
   const waiting = patchWaitsForReview(record.state);
   const stamp = record.resolvedAt ?? record.createdAt;
   const file = record.path.split('/').at(-1) ?? record.path;
+  const movedTo = record.change === 'move' && record.target ? record.target : null;
+  const subject = movedTo ? `${record.path} → ${movedTo}` : record.path;
   const chips: RailChip[] = [];
+  const changeKey = CHANGE_CHIP_KEYS[record.change];
+  if (changeKey) {
+    chips.push({
+      text: translateMessage('rail', changeKey),
+      title: translateMessage('rail', `${changeKey}Title`, { target: movedTo ?? '', source: record.target ?? '' }),
+    });
+  }
   if (counts.added > 0) {
     chips.push({
       text: `+${counts.added}`,
@@ -200,8 +219,8 @@ function patchEvent(record: PatchRecord, task: { readonly title: string } | unde
     id: record.id,
     kind: 'patch',
     facts: {
-      title: file,
-      tip: tipOf(record.path, hint),
+      title: movedTo ? `${file} → ${movedTo.split('/').at(-1) ?? movedTo}` : file,
+      tip: tipOf(subject, hint),
       time: railTime(stamp),
       timeTitle: railTimeTitle(stamp),
       origin: task?.title ?? translateMessage('rail', 'noTask'),

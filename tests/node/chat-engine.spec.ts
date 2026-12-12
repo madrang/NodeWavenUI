@@ -882,7 +882,7 @@ describe('the chat engine', () => {
     expect(toolEntries[1]?.content).to.contain('[task budget]');
     // The wrap-up round offered the write-back tools only, and the completion of the agent stands.
     // A wrap-up ends the turn when the agent settles the task, so no closing round follows it.
-    expect((script.requests[2]?.tools ?? []).map((tool) => tool.name).sort()).to.deep.equal(['files', 'tasks', 'write']);
+    expect((script.requests[2]?.tools ?? []).map((tool) => tool.name).sort()).to.deep.equal(['read', 'tasks', 'write']);
     expect(tasks.get(task.id)).to.include({ status: 'review', turns: 3, endCause: null });
   });
 
@@ -932,7 +932,7 @@ describe('the chat engine', () => {
     // and its plain text answer ended the task.
     expect(tasks.get(task.id)).to.include({ status: 'exhausted', endCause: 'turn-budget', turns: 3 });
     expect(script.requests).to.have.lengthOf(3);
-    expect((script.requests[2]?.tools ?? []).map((tool) => tool.name).sort()).to.deep.equal(['files', 'tasks', 'write']);
+    expect((script.requests[2]?.tools ?? []).map((tool) => tool.name).sort()).to.deep.equal(['read', 'tasks', 'write']);
   });
 
   it('ends the turn when the round that reaches the budget settles the task, so no wrap-up follows', async () => {
@@ -978,7 +978,7 @@ describe('the chat engine', () => {
     await tasks.dispatch(task.id, 'new-session', null);
     await engine.dispatch(task.id, 'new-session', null);
     // Two rounds leave no round before the reserve, so the first round offered the write-back tools only.
-    expect((script.requests[0]?.tools ?? []).map((tool) => tool.name).sort()).to.deep.equal(['files', 'tasks', 'write']);
+    expect((script.requests[0]?.tools ?? []).map((tool) => tool.name).sort()).to.deep.equal(['read', 'tasks', 'write']);
     expect(tasks.get(task.id)).to.include({ status: 'exhausted', endCause: 'turn-budget', turns: 2 });
   });
 
@@ -1064,7 +1064,7 @@ describe('the chat engine', () => {
     };
     const call = (id: string, name: string, args: object): CompletionResult =>
       ({ content: '', model: 'test-model', toolCalls: [{ id, name, arguments: JSON.stringify(args) }] });
-    script = scripted(call('read-1', 'files', { action: 'read', path: 'note.md' }), completion(task.id), text('done'));
+    script = scripted(call('read-1', 'read', { action: 'read', path: 'note.md' }), completion(task.id), text('done'));
     engine = await open({ tasks, gate: holding });
     tasks.onSettle((record) => engine.handleTaskSettle(record));
     await tasks.dispatch(task.id, 'new-session', null);

@@ -109,6 +109,29 @@ body {
   pointer-events: none;
 }
 
+/* The scrollbars draw in the palette, with the parts of base.css. The editor page links no base.css,
+   so the rules live here. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong, var(--border));
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-content;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--muted);
+}
+
 /* The display rules above beat the user-agent [hidden] style, so the attribute needs its own
    important rule. The editor page links no base.css, so the rule lives here. */
 [hidden] {

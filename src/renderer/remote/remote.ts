@@ -49,6 +49,7 @@ import {
 import { languageOfPath } from '../text/highlight.js';
 import { createIcon, mountIcons, type IconName } from '../icons.js';
 import { appendCodeRuns, buildDiff, renderMarkdown } from '../text/render.js';
+import { describeChange } from '../text/diff.js';
 import { PermissionRequestElement, type PermissionResolveDetail } from '../permission-request-element.js';
 import type { PickListItem } from '../pick-list/pick-list.js';
 import { PhoneRail, type RailFileRoot, type RailSubject, scheduleLabel } from './rail.js';
@@ -76,6 +77,10 @@ interface PatchItem {
   readonly id: number;
   readonly path: string;
   readonly patch: string;
+  /** The change of the patch. A missing value is an edit of the content. */
+  readonly change?: string;
+  /** The destination of a move, or the source of a copy. */
+  readonly target?: string | null;
   readonly state: string;
   readonly comment: string | null;
   readonly createdAt: string;
@@ -1161,7 +1166,8 @@ function patchCard(patch: PatchItem | undefined): HTMLElement {
     return card;
   }
   const title = document.createElement('p');
-  title.textContent = patch.path;
+  // The title names the change, so a deletion or a move reads as what it does before its diff.
+  title.textContent = describeChange(patch);
   card.append(title);
   const waiting = patch.state === 'pending' || patch.state === 'conflicted';
   if (patch.comment) {

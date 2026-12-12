@@ -1,6 +1,6 @@
 # The read URI schemes
 
-The `read` tool dispatches on the URI scheme. The scheme names the provider, per the MCP resource model.
+The `read` tool reads one file or folder through `path`, with its actions. It reads one URI through `uri`, and the URI scheme names the provider, per the MCP resource model. A URI serves the `read` action in place of a path.
 
 ## harness:
 
@@ -19,7 +19,7 @@ The `read` tool dispatches on the URI scheme. The scheme names the provider, per
 
 ## file:
 
-`file:///absolute/path` reads one file under the known paths rules, the way the `files` tool reads. A path follows the rule of the longest known path that covers it, wherever it sits: a rule may be absolute, so a folder outside the workspace is a known path too. A path without a rule asks one card on every read, and a deny rule refuses it. A symlink reads as its target, and a `..` segment never carries a path out of the folder its name starts with. The workspace config files refuse until a rule opens them.
+`file:///absolute/path` reads one file under the known paths rules. The read answers the text on disk. A read of the same file through `path` answers the file with the pending patches of the chat applied, and it counts as the read the `write` and `files` tools need. A path follows the rule of the longest known path that covers it, wherever it sits: a rule may be absolute, so a folder outside the workspace is a known path too. A path without a rule asks one card on every read, and a deny rule refuses it. A symlink reads as its target, and a `..` segment never carries a path out of the folder its name starts with. The workspace config files refuse until a rule opens them.
 
 ## storage:
 

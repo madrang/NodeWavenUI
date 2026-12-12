@@ -1092,10 +1092,11 @@ export class SettingsView {
       name.className = 'mcp-endpoint-label';
       name.textContent = tool.name;
       name.title = tool.description;
+      // A description opens with its purpose line, and the row shows that line alone.
+      const summary = tool.description.split('\n')[0] ?? tool.description;
       const description = document.createElement('span');
       description.className = 'mcp-endpoint-transport';
-      description.textContent =
-        tool.description.length > 60 ? `${tool.description.slice(0, 57)}…` : tool.description;
+      description.textContent = summary.length > 60 ? `${summary.slice(0, 57)}…` : summary;
       const state = agentToolRule(tool.name, rules)?.effect ?? 'ask';
       const select = document.createElement('select');
       select.className = 'mcp-endpoint-mode';

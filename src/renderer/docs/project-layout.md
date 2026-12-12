@@ -16,6 +16,7 @@ src/
     workspace-migration.ts the version compare of the workspace data migration: each step range against the loaded version and the running version
     node-access.ts   the page-context require wrapper (plugin and crypto loaders)
     records.ts       record guards for untyped boundary values (isRecord, asRecord)
+    glob.ts          the glob matching of the folder listing of the read tool
   renderer/        UI code (DOM context)
     index.html             the launcher and setup wizard window
     main.html              the workspace window (settings and chat panes)
@@ -81,8 +82,9 @@ src/
   worker/          the background core, one utility process per open workspace
     worker.ts             the core entry: opens the storage and the stores, serves the core contract
     chat-engine.ts        the chats, the agent turn loop, the provider calls, and the task sessions
-    agent-tools.ts        the chat agent tool registry: built-ins, file and task tools, main-process tools, native tools
-    file-tools.ts         the files and write tools over the worker fs and the patch store
+    agent-tools.ts        the chat agent tool registry: the read tool, the file and task tools, main-process tools, native tools
+    file-tools.ts         the files and write tools over the patch store, and the read actions the read tool runs
+    read-cursor.ts        the pages of the read tool: the opaque cursor and the character budget of one page
     task-tools.ts         the tasks tool over the task store and the sessions of the engine
     permission-gate.ts    the permission queue and the rules
     patch-store.ts        the patch records and the tasks that group them

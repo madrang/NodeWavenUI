@@ -8,6 +8,7 @@
  */
 
 import { buildDiff } from './text/render.js';
+import { describeChange } from './text/diff.js';
 import { getWorkarea, type WorkareaView } from './workarea.js';
 import { patchWaitsForReview, type PatchRecord, type PatchStore } from './patch-store.js';
 
@@ -116,7 +117,8 @@ function buildReview(store: PatchStore, record: PatchRecord, rerender: () => voi
   header.className = 'review-header';
   const path = document.createElement('div');
   path.className = 'review-path';
-  path.textContent = record.path;
+  // The header names the change, so a deletion or a move reads as what it does before its diff.
+  path.textContent = describeChange(record);
   const facts = document.createElement('div');
   facts.className = 'review-facts';
   const task = record.taskId ? store.listTasks().find((candidate) => candidate.id === record.taskId) : undefined;

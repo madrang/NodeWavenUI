@@ -16,6 +16,38 @@ export interface DiffLine {
   readonly text: string;
 }
 
+/** The change one patch carries and the paths it names. */
+export interface DiffChange {
+  readonly path: string;
+  /** The change of the patch. A missing value is an edit of the content. */
+  readonly change?: string;
+  /** The destination of a move, or the source of a copy. */
+  readonly target?: string | null;
+}
+
+/**
+ * Names the paths of one patch the way a review reads them. An edit names its file alone. Each
+ * other change names what it does, so a patch that changes no line still says its meaning.
+ *
+ * @param patch The change of the patch and its paths.
+ * @returns The line the review shows above the diff.
+ */
+export function describeChange(patch: DiffChange): string {
+  if (patch.change === 'move' && patch.target) {
+    return `Move ${patch.path} to ${patch.target}`;
+  }
+  if (patch.change === 'delete') {
+    return `Delete ${patch.path}`;
+  }
+  if (patch.change === 'copy' && patch.target) {
+    return `Copy ${patch.target} to ${patch.path}`;
+  }
+  if (patch.change === 'create') {
+    return `Create ${patch.path} as an empty file`;
+  }
+  return patch.path;
+}
+
 /**
  * Reads one unified diff into its lines.
  *
@@ -26,7 +58,12 @@ export interface DiffLine {
 export function readDiff(patch: string, path: string): DiffLine[] {
   const lines: DiffLine[] = [];
   for (const file of parsePatch(patch)) {
-    lines.push({ kind: 'file', marker: '', text: file.newFileName ?? file.oldFileName ?? path });
+    const name = file.newFileName ?? file.oldFileName ?? path;
+    // A move names two files in its header, so the head reads the one the file moves from. The
+    // prefixes `a/` and `b/` of a git diff alone do not make two names: they head every edit.
+    const from = file.oldFileName?.replace(/^a\//, '');
+    const to = file.newFileName?.replace(/^b\//, '');
+    lines.push({ kind: 'file', marker: '', text: from && from !== to ? `${file.oldFileName} → ${name}` : name });
     for (const hunk of file.hunks) {
       lines.push({
         kind: 'hunk',

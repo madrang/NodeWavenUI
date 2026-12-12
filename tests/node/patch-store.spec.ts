@@ -5,10 +5,10 @@
  */
 
 import { expect } from 'chai';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PatchStore, type PatchNotice } from '../../dist/worker/patch-store.js';
+import { PatchStore, type PatchNotice, type PatchRecord } from '../../dist/worker/patch-store.js';
 
 /** One store over a fresh temp workspace. */
 function freshStore(): { store: PatchStore; root: string } {
@@ -234,4 +234,332 @@ describe('the patch store', () => {
     // The closed task of the cleared records drops, the open task stays for the tab name.
     expect(store.listTasks().map((task) => task.title)).to.deep.equal(['Open task']);
   });
+
+  /** The text one file holds, or null when nothing sits there. */
+  function textOf(path: string): string | null {
+    return existsSync(path) ? readFileSync(path, 'utf8') : null;
+  }
+
+  /** The four file-management changes. Every row proposes over a source that holds SOURCE_TEXT, and
+   * reads the disk its apply leaves: the source first, then the destination. */
+  const SOURCE_TEXT = 'line one\n';
+  const CHANGES: ReadonlyArray<{
+    readonly change: 'create' | 'copy' | 'delete' | 'move';
+    /** The noun the denial notice names the change by. */
+    readonly noun: string;
+    readonly propose: (store: PatchStore, source: string, destination: string) => Promise<PatchRecord>;
+    readonly sourceAfter: string | null;
+    readonly destinationAfter: string | null;
+  }> = [
+    {
+      change: 'create',
+      noun: 'creation',
+      propose: (store, _source, destination) => store.propose(7, null, destination, '', '', { change: 'create' }),
+      sourceAfter: SOURCE_TEXT,
+      destinationAfter: '',
+    },
+    {
+      change: 'copy',
+      noun: 'copy',
+      propose: (store, source, destination) =>
+        store.propose(7, null, destination, '', SOURCE_TEXT, { change: 'copy', target: source }),
+      sourceAfter: SOURCE_TEXT,
+      destinationAfter: SOURCE_TEXT,
+    },
+    {
+      change: 'delete',
+      noun: 'deletion',
+      propose: (store, source) => store.propose(7, null, source, SOURCE_TEXT, '', { change: 'delete' }),
+      sourceAfter: null,
+      destinationAfter: null,
+    },
+    {
+      change: 'move',
+      noun: 'move',
+      propose: (store, source, destination) =>
+        store.propose(7, null, source, SOURCE_TEXT, SOURCE_TEXT, { change: 'move', target: destination }),
+      sourceAfter: null,
+      destinationAfter: SOURCE_TEXT,
+    },
+  ];
+
+  for (const { change, noun, propose, sourceAfter, destinationAfter } of CHANGES) {
+    it(`applies a ${change} once approved, and writes nothing before`, async () => {
+      writeFileSync(target, SOURCE_TEXT);
+      const destination = join(root, 'nested', 'other.md');
+      const record = await propose(store, target, destination);
+      expect(record.change).to.equal(change);
+      expect(record.state).to.equal('pending');
+      expect(textOf(target)).to.equal(SOURCE_TEXT);
+      expect(textOf(destination)).to.equal(null);
+      expect(await store.apply(record.id)).to.equal('applied');
+      expect(textOf(target)).to.equal(sourceAfter);
+      expect(textOf(destination)).to.equal(destinationAfter);
+      expect(store.patch(record.id)?.state).to.equal('applied');
+    });
+
+    it(`denies a ${change} and names it in the notice of the agent`, async () => {
+      writeFileSync(target, SOURCE_TEXT);
+      const record = await propose(store, target, join(root, 'nested', 'other.md'));
+      await store.deny(record.id);
+      expect(textOf(target)).to.equal(SOURCE_TEXT);
+      expect(textOf(join(root, 'nested', 'other.md'))).to.equal(null);
+      expect(store.patch(record.id)?.state).to.equal('denied');
+      expect(notices).to.have.lengthOf(1);
+      expect(notices[0]?.text).to.include(`the ${noun} of`);
+    });
+  }
+
+  /** The proposals of one chat that land a new file through a record of kind edit: the write tool
+   * alone, and a write that rolls a creation or a copy back to an edit. Each row proposes into a
+   * folder that sits absent, and reads the disk its apply leaves. */
+  const NEW_FILES: ReadonlyArray<{
+    readonly name: string;
+    readonly propose: (path: string) => Promise<PatchRecord>;
+  }> = [
+    {
+      name: 'a write that opens a new file',
+      propose: (path) => store.propose(7, null, path, '', 'line new\n'),
+    },
+    {
+      name: 'a write after a creation',
+      propose: async (path) => {
+        await store.propose(7, null, path, '', '', { change: 'create' });
+        return store.propose(7, null, path, '', 'line new\n');
+      },
+    },
+    {
+      name: 'a write after a copy',
+      propose: async (path) => {
+        await store.propose(7, null, path, '', SOURCE_TEXT, { change: 'copy', target: join(root, 'source.md') });
+        return store.propose(7, null, path, '', 'line new\n');
+      },
+    },
+  ];
+
+  for (const { name, propose } of NEW_FILES) {
+    it(`makes the missing parent folders of the file of ${name} at the apply`, async () => {
+      const path = join(root, 'nested', 'deep', 'new.md');
+      const record = await propose(path);
+      expect(record.change).to.equal('edit');
+      expect(existsSync(join(root, 'nested'))).to.equal(false);
+      expect(await store.apply(record.id)).to.equal('applied');
+      expect(textOf(path)).to.equal('line new\n');
+    });
+  }
+
+  for (const { change, propose } of CHANGES.filter((row) => row.change === 'create' || row.change === 'copy')) {
+    it(`conflicts a ${change} onto a file that appeared since the proposal`, async () => {
+      writeFileSync(target, SOURCE_TEXT);
+      const destination = join(root, 'appeared.md');
+      const record = await propose(store, target, destination);
+      writeFileSync(destination, 'someone wrote here\n');
+      expect(await store.apply(record.id)).to.equal('conflicted');
+      expect(textOf(destination)).to.equal('someone wrote here\n');
+      expect(store.patch(record.id)?.comment).to.include('appeared');
+    });
+  }
+
+  it('keeps the whole text of a deleted file in its removal diff', async () => {
+    writeFileSync(target, SOURCE_TEXT);
+    const record = await store.propose(7, null, target, SOURCE_TEXT, '', { change: 'delete' });
+    expect(record.patch).to.include('-line one');
+  });
+
+  it('conflicts a deletion of a file that drifted, and the file stays', async () => {
+    writeFileSync(target, SOURCE_TEXT);
+    const record = await store.propose(7, null, target, SOURCE_TEXT, '', { change: 'delete' });
+    writeFileSync(target, 'someone rewrote everything here\n');
+    expect(await store.apply(record.id)).to.equal('conflicted');
+    expect(textOf(target)).to.equal('someone rewrote everything here\n');
+    expect(store.patch(record.id)?.comment).to.include('drifted');
+  });
+
+  it('applies a deletion of a file that is already gone', async () => {
+    const record = await store.propose(7, null, target, '', '', { change: 'delete' });
+    expect(await store.apply(record.id)).to.equal('applied');
+    expect(textOf(target)).to.equal(null);
+  });
+
+  it('names both paths of a move in the header lines of its diff', async () => {
+    const record = await store.propose(7, null, join(root, 'note.md'), SOURCE_TEXT, SOURCE_TEXT, {
+      change: 'move',
+      target: join(root, 'nested', 'moved.md'),
+    });
+    expect(record.target).to.equal(join(root, 'nested', 'moved.md'));
+    expect(record.patch).to.include('--- note.md');
+    expect(record.patch).to.include('+++ nested/moved.md');
+  });
+
+  it('conflicts a move onto a destination that exists, and the source stays', async () => {
+    writeFileSync(target, SOURCE_TEXT);
+    mkdirSync(join(root, 'nested'));
+    const destination = join(root, 'nested', 'other.md');
+    writeFileSync(destination, 'taken\n');
+    const record = await store.propose(7, null, target, SOURCE_TEXT, SOURCE_TEXT, { change: 'move', target: destination });
+    expect(await store.apply(record.id)).to.equal('conflicted');
+    expect(textOf(target)).to.equal(SOURCE_TEXT);
+    expect(textOf(destination)).to.equal('taken\n');
+    expect(store.patch(record.id)?.comment).to.include('would overwrite');
+  });
+
+  it('moves a file with the edits its diff carries, and the rename keeps the file mode', async () => {
+    writeFileSync(target, SOURCE_TEXT);
+    chmodSync(target, 0o755);
+    const destination = join(root, 'nested', 'moved.md');
+    const record = await store.propose(7, null, target, SOURCE_TEXT, 'line changed\n', { change: 'move', target: destination });
+    expect(await store.apply(record.id)).to.equal('applied');
+    expect(textOf(target)).to.equal(null);
+    expect(textOf(destination)).to.equal('line changed\n');
+    // The mode bits mean nothing on Windows, and a folder there holds no executable file.
+    if (process.platform !== 'win32') {
+      expect(statSync(destination).mode & 0o777).to.equal(0o755);
+    }
+  });
+
+  it('conflicts a move whose source drifted under its edits', async () => {
+    writeFileSync(target, SOURCE_TEXT);
+    const record = await store.propose(7, null, target, SOURCE_TEXT, 'line changed\n', {
+      change: 'move',
+      target: join(root, 'nested', 'moved.md'),
+    });
+    writeFileSync(target, 'someone rewrote everything here\n');
+    expect(await store.apply(record.id)).to.equal('conflicted');
+    expect(textOf(target)).to.equal('someone rewrote everything here\n');
+  });
+
+  it('rolls one record from a deletion back to an edit when the chat writes the file again', async () => {
+    writeFileSync(target, SOURCE_TEXT);
+    const deletion = await store.propose(7, null, target, SOURCE_TEXT, '', { change: 'delete' });
+    const rewrite = await store.propose(7, null, target, SOURCE_TEXT, 'line new\n');
+    expect(rewrite.id).to.equal(deletion.id);
+    expect(rewrite.change).to.equal('edit');
+    expect(rewrite.target).to.equal(null);
+    expect(await store.apply(rewrite.id)).to.equal('applied');
+    expect(textOf(target)).to.equal('line new\n');
+  });
+
+  it('rolls a write on the destination of a move into the move record', async () => {
+    const destination = join(root, 'nested', 'moved.md');
+    const move = await store.propose(7, null, target, SOURCE_TEXT, SOURCE_TEXT, { change: 'move', target: destination });
+    // The write names the destination and carries no change of its own.
+    const edit = await store.propose(7, null, destination, SOURCE_TEXT, 'line edited\n');
+    expect(edit.id).to.equal(move.id);
+    expect(edit.path).to.equal(target);
+    expect(edit.change).to.equal('move');
+    expect(edit.target).to.equal(destination);
+    expect(store.listPatches()).to.have.lengthOf(1);
+    writeFileSync(target, SOURCE_TEXT);
+    expect(await store.apply(edit.id)).to.equal('applied');
+    expect(textOf(target)).to.equal(null);
+    expect(textOf(destination)).to.equal('line edited\n');
+  });
+
+  it('retargets a move record when the chat moves the file on', async () => {
+    const first = await store.propose(7, null, target, SOURCE_TEXT, SOURCE_TEXT, {
+      change: 'move',
+      target: join(root, 'first.md'),
+    });
+    const second = await store.propose(7, null, join(root, 'first.md'), SOURCE_TEXT, SOURCE_TEXT, {
+      change: 'move',
+      target: join(root, 'second.md'),
+    });
+    expect(second.id).to.equal(first.id);
+    expect(second.path).to.equal(target);
+    expect(second.target).to.equal(join(root, 'second.md'));
+    expect(store.listPatches()).to.have.lengthOf(1);
+  });
+
+  it('reads a move that names no destination as an edit', async () => {
+    const record = await store.propose(7, null, target, SOURCE_TEXT, 'line changed\n', { change: 'move' });
+    expect(record.change).to.equal('edit');
+    expect(record.target).to.equal(null);
+  });
+
+  it('relocates the creation of a waiting record, and the review creates the file there', async () => {
+    const record = await store.propose(7, null, join(root, 'draft.md'), '', 'line new\n');
+    const relocated = await store.relocate(record.id, join(root, 'nested', 'moved.md'), 'line new\n');
+    expect(relocated?.id).to.equal(record.id);
+    expect(relocated?.path).to.equal(join(root, 'nested', 'moved.md'));
+    expect(relocated?.patch).to.include('+++ nested/moved.md');
+    expect(store.listPatches()).to.have.lengthOf(1);
+    expect(await store.apply(record.id)).to.equal('applied');
+    expect(textOf(join(root, 'draft.md'))).to.equal(null);
+    expect(textOf(join(root, 'nested', 'moved.md'))).to.equal('line new\n');
+  });
+
+  /** The records that never relocate. Each row proposes its record and settles what it needs. */
+  const KEPT: ReadonlyArray<{ readonly name: string; readonly propose: () => Promise<PatchRecord> }> = [
+    {
+      name: 'a move record',
+      propose: async () => {
+        writeFileSync(target, SOURCE_TEXT);
+        return store.propose(7, null, target, SOURCE_TEXT, SOURCE_TEXT, { change: 'move', target: join(root, 'moved.md') });
+      },
+    },
+    {
+      name: 'a denied record',
+      propose: async () => {
+        const record = await store.propose(7, null, join(root, 'draft.md'), '', 'line\n');
+        await store.deny(record.id);
+        return record;
+      },
+    },
+  ];
+
+  for (const { name, propose } of KEPT) {
+    it(`relocates ${name} nowhere`, async () => {
+      const record = await propose();
+      expect(await store.relocate(record.id, join(root, 'elsewhere.md'), 'line\n')).to.equal(null);
+      expect(store.patch(record.id)).to.deep.include({ path: record.path, patch: record.patch });
+    });
+  }
+
+  /** The stored shapes a record can carry around its change. A stored path and a kept path are
+   * relative to the workspace. */
+  const STORED_SHAPES: ReadonlyArray<{
+    readonly name: string;
+    readonly change: string | null;
+    readonly storedTarget: string | null;
+    readonly expectedChange: string;
+    readonly keptTarget: string | null;
+  }> = [
+    { name: 'no change', change: null, storedTarget: null, expectedChange: 'edit', keptTarget: null },
+    { name: 'an edit', change: 'edit', storedTarget: 'stray.md', expectedChange: 'edit', keptTarget: null },
+    { name: 'a copy', change: 'copy', storedTarget: 'source.md', expectedChange: 'copy', keptTarget: 'source.md' },
+    {
+      name: 'a move',
+      change: 'move',
+      storedTarget: join('nested', 'moved.md'),
+      expectedChange: 'move',
+      keptTarget: join('nested', 'moved.md'),
+    },
+    { name: 'a move without a destination', change: 'move', storedTarget: null, expectedChange: 'edit', keptTarget: null },
+  ];
+
+  for (const { name, change, storedTarget, expectedChange, keptTarget } of STORED_SHAPES) {
+    it(`loads a stored record with ${name}`, async () => {
+      const legacy = {
+        kind: 'patch',
+        id: 1,
+        path: target,
+        chatId: 7,
+        sessionFileId: 'session-file-7',
+        taskId: null,
+        patch: '--- note.md\n+++ note.md\n',
+        state: 'pending',
+        comment: null,
+        createdAt: new Date().toISOString(),
+        resolvedAt: null,
+        ...(change ? { change } : {}),
+        ...(storedTarget ? { target: join(root, storedTarget) } : {}),
+      };
+      writeFileSync(join(root, 'patches', 'patch-1.json'), JSON.stringify(legacy));
+      const reopened = new PatchStore(root);
+      await reopened.load();
+      const loaded = reopened.patch(1);
+      expect(loaded?.change).to.equal(expectedChange);
+      expect(loaded?.target).to.equal(keptTarget ? join(root, keptTarget) : null);
+    });
+  }
 });

@@ -508,10 +508,14 @@ export interface CoreChatEdit extends CoreChatPicks {
 /** The states of one patch proposal. */
 export const CORE_PATCH_STATES = ['pending', 'applied', 'conflicted', 'denied', 'dismissed'] as const;
 
+/** The changes one patch record carries beside its diff text. */
+export const CORE_PATCH_CHANGES = ['edit', 'create', 'copy', 'delete', 'move'] as const;
+
 /** One patch proposal as it crosses the core, the wire shape of the patch store record. */
 export interface CorePatchRecord {
   readonly id: number;
-  /** The absolute path of the file the patch changes. */
+  /** The absolute path of the file the patch changes: the file an edit, a creation, or a deletion
+   * names, and the source of a move. */
   readonly path: string;
   /** The chat whose agent proposed the patch. A runtime id: it changes across restores. */
   readonly chatId: number;
@@ -520,8 +524,12 @@ export interface CorePatchRecord {
   readonly sessionFileId: string | null;
   /** The task the patch belongs to, or null when the agent named no task. */
   readonly taskId: number | null;
-  /** The unified diff text. */
+  /** The unified diff text. A move names its two paths in the header lines. */
   readonly patch: string;
+  /** The change the patch carries. A move reads its destination in `target`. */
+  readonly change: (typeof CORE_PATCH_CHANGES)[number];
+  /** The second path of the change: the destination of a move, the source of a copy. Null otherwise. */
+  readonly target: string | null;
   readonly state: (typeof CORE_PATCH_STATES)[number];
   /** The comment of a return or a denied review, when the user wrote one. */
   readonly comment: string | null;
@@ -1086,6 +1094,10 @@ export function readPatchProposePayload(
   readonly path: string;
   readonly oldText: string;
   readonly proposedText: string;
+  /** The change of the proposal, or null when the call carries none: an edit. */
+  readonly change: CorePatchRecord['change'] | null;
+  /** The second path of the change, or null when the call carries none. */
+  readonly target: string | null;
 } | null {
   if (
     !isRecord(value) ||
@@ -1098,12 +1110,16 @@ export function readPatchProposePayload(
   }
   const sessionFileId =
     typeof value.sessionFileId === 'string' && value.sessionFileId.length > 0 ? value.sessionFileId : null;
+  const change = CORE_PATCH_CHANGES.find((candidate) => candidate === value.change) ?? null;
+  const target = typeof value.target === 'string' && value.target.length > 0 ? value.target : null;
   return {
     chatId: value.chatId,
     sessionFileId,
     path: value.path,
     oldText: value.oldText,
     proposedText: value.proposedText,
+    change,
+    target,
   };
 }
 
