@@ -238,6 +238,9 @@ function installAppMenu(): void {
 
 /** Installs the chat agent tool calls and the MCP host control of the workspace page. */
 function registerToolService(): void {
+  // The guest of a webview frame binds at the commit of its first document, whatever the address
+  // that document ends on.
+  sessions.trackGuests();
   // The guest preload of one webview frame announces itself with the token of its address.
   ipcMain.on('nodewavenui:frames:guest', (event, message: unknown) => {
     const token = (message as { token?: unknown } | null)?.token;

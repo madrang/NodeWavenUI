@@ -6,9 +6,10 @@
  * apart.
  */
 
-import { BrowserWindow, type WebContents } from 'electron';
+import { app, BrowserWindow, type WebContents } from 'electron';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { frameTokenOf } from '../shared/frame-token.js';
 import { callWorkspace, pushWorkspace, setWorkspaceContents } from './workspace-link.js';
 import { coreRequest } from './worker-service.js';
 
@@ -20,6 +21,10 @@ const DEFAULT_CHILD_SIZE = { width: 900, height: 700 } as const;
 
 /** How many console lines one session buffers. */
 const CONSOLE_BUFFER_LIMIT = 500;
+
+/** How long an attach holds for the guest of a webview frame. The guest binds when the document
+ * of its address commits, so a remote document answers later than a local page. */
+const GUEST_READY_TIMEOUT_MS = 10_000;
 
 /** The caller of one session service call, mirroring the renderer principal model. */
 export interface WindowCaller {
@@ -57,18 +62,31 @@ interface DebugSession {
   readonly contentsId: number;
   readonly owner: string;
   readonly consoleEntries: ConsoleEntry[];
+  /** The debugger listener that fills the console entries. It leaves when the session ends. */
+  readonly onMessage: (_event: unknown, method: string, params: unknown) => void;
+}
+
+/** One attach that waits for the guest of a webview frame, with the timer of its cap. */
+interface GuestWait {
+  readonly timer: ReturnType<typeof setTimeout>;
+  /** Ends the wait. The error names what stopped it, and null tells that the guest bound. */
+  readonly settle: (error: Error | null) => void;
 }
 
 /** The record of one tracked child. An iframe frame owns no web contents of its own. */
 interface ChildRecord {
   readonly id: number;
   contents: WebContents | null;
+  /** The attaches that wait for the guest of one webview frame to bind. */
+  readonly guestWaits: Set<GuestWait>;
   readonly kind: 'window' | 'iframe' | 'webview';
   url: string;
   title: string;
   /** Present on webview frames: true while the title bar share switch allows debug sessions. */
   shared: boolean;
   session: DebugSession | null;
+  /** True while one attach of this record runs, so a second attach refuses. */
+  attaching: boolean;
 }
 
 /** The build request the workspace page serves for one new frame. */
@@ -220,14 +238,52 @@ class SessionService {
     const id = this.nextChildId;
     this.nextChildId += 1;
     const frameTitle = title ? title : address.split('/').filter((part) => part.length > 0).at(-1) ?? address;
-    this.children.set(id, { id, contents: null, kind, url: address, title: frameTitle, shared: false, session: null });
+    this.children.set(id, {
+      id,
+      contents: null,
+      guestWaits: new Set(),
+      kind,
+      url: address,
+      title: frameTitle,
+      shared: false,
+      session: null,
+      attaching: false,
+    });
     await callWorkspace('frames.build', { id, kind, url: address, title: frameTitle, side });
     return { id, kind, side };
   }
 
   /**
-   * Binds the guest contents of one webview frame to its record. The guest preload announces
-   * itself with the frame token of its address.
+   * Binds the guest of every webview frame to its record at the commit of its first document.
+   * The page loads the guest with the frame token in its address, and a redirect can drop the
+   * token before the document. The token comes from the navigation that starts, which no
+   * redirect touched.
+   *
+   * Runs once, after the app is ready and before a window opens.
+   */
+  trackGuests(): void {
+    app.on('web-contents-created', (_event, contents) => {
+      if (contents.getType() !== 'webview') {
+        return;
+      }
+      contents.once('did-start-navigation', (details) => {
+        const token = details.isMainFrame ? frameTokenOf(details.url) : null;
+        if (typeof token !== 'number') {
+          return;
+        }
+        // The commit binds: a debugger that lands on the empty document of a guest answers an
+        // evaluation before the page exists.
+        contents.once('did-navigate', () => {
+          this.bindGuestContents(token, contents);
+        });
+      });
+    });
+  }
+
+  /**
+   * Binds the guest contents of one webview frame to its record, and ends the guest wait of the
+   * attaches that hold for it. Two paths call it: the commit of the first document of the guest,
+   * and the guest preload, which announces the frame token of its address.
    *
    * @param id The frame id.
    * @param contents The guest contents.
@@ -237,14 +293,18 @@ class SessionService {
     if (!record || record.kind !== 'webview') {
       return;
     }
-    record.contents = contents;
-    contents.once('destroyed', () => {
-      const current = this.children.get(id);
-      if (current && current.contents === contents) {
-        this.children.delete(id);
-        pushWorkspace('frames.command', { id, command: 'close' });
-      }
-    });
+    if (record.contents !== contents) {
+      // A guest binds once. Its preload announces again at each reload with the same contents.
+      record.contents = contents;
+      contents.once('destroyed', () => {
+        const current = this.children.get(id);
+        if (current && current.contents === contents) {
+          this.children.delete(id);
+          pushWorkspace('frames.command', { id, command: 'close' });
+        }
+      });
+    }
+    this.settleGuestWaits(record, null);
   }
 
   /** Notes the share switch state of one webview frame, which gates every debug attach. */
@@ -302,7 +362,17 @@ class SessionService {
   private track(contents: WebContents, kind: ChildRecord['kind'], url: string): number {
     const id = this.nextChildId;
     this.nextChildId += 1;
-    this.children.set(id, { id, contents, kind, url, title: url, shared: false, session: null });
+    this.children.set(id, {
+      id,
+      contents,
+      guestWaits: new Set(),
+      kind,
+      url,
+      title: url,
+      shared: false,
+      session: null,
+      attaching: false,
+    });
     return id;
   }
 
@@ -319,6 +389,7 @@ class SessionService {
     }
     await requirePermission(caller, 'close', record.contents?.getURL() || record.url);
     this.children.delete(id);
+    this.settleGuestWaits(record, new Error(`Child window ${id} is unknown.`));
     const session = record.session;
     if (session) {
       record.session = null;
@@ -365,39 +436,108 @@ class SessionService {
   }
 
   /**
-   * Attaches a debug session to one child and starts the console capture.
+   * Holds one attach until the guest of one webview frame binds. The open of a frame returns when
+   * the workspace page built its panel, and the guest binds later, when the document of its
+   * address commits.
+   *
+   * @param record The record of the frame, which holds no guest yet.
+   * @throws Error when the guest does not bind under the cap, or when the record closes first.
+   */
+  private waitForGuest(record: ChildRecord): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const wait: GuestWait = {
+        timer: setTimeout(() => {
+          record.guestWaits.delete(wait);
+          reject(new Error(`The webview frame "${record.title}" has no guest yet. Wait a moment and attach again.`));
+        }, GUEST_READY_TIMEOUT_MS),
+        settle: (error) => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          resolve();
+        },
+      };
+      record.guestWaits.add(wait);
+    });
+  }
+
+  /** Ends the wait of every attach that holds for the guest of one frame. */
+  private settleGuestWaits(record: ChildRecord, error: Error | null): void {
+    const waits = [...record.guestWaits];
+    record.guestWaits.clear();
+    for (const wait of waits) {
+      clearTimeout(wait.timer);
+      wait.settle(error);
+    }
+  }
+
+  /**
+   * Attaches a debug session to one child and starts the console capture. An attach on a webview
+   * frame holds for its guest when the guest did not bind yet.
    *
    * @param caller The caller that attaches. The session records its principal as the owner.
    * @param id The child id.
    */
   async attach(callerParam: WindowCaller, id: number): Promise<void> {
-    let caller = callerParam;
     const record = this.requireRecord(id);
+    // The marker spans the whole call. Two attaches that run at the same time both wait for their
+    // permission checks before either one sets its session, so the session check alone lets both
+    // through.
+    if (record.attaching) {
+      throw new Error(`Child window ${id} is attaching a debug session.`);
+    }
     if (record.session) {
       throw new Error(`Child window ${id} already has a debug session.`);
     }
+    record.attaching = true;
+    try {
+      await this.attachSession(callerParam, record);
+    } finally {
+      record.attaching = false;
+    }
+  }
+
+  /**
+   * Runs one attach on one record that no other attach holds.
+   *
+   * @param callerParam The caller that attaches.
+   * @param record The record of the child.
+   */
+  private async attachSession(callerParam: WindowCaller, record: ChildRecord): Promise<void> {
+    let caller = callerParam;
     if (record.kind === 'iframe') {
       throw new Error('An iframe frame shares the debug target of the workspace window. Attach runs on webview frames only.');
+    }
+    if (record.kind === 'webview' && !record.contents) {
+      // The guest binds when the document of its address commits, after the open returned. The wait
+      // comes before the share approval, so a frame whose guest never binds shares nothing and
+      // asks no card.
+      await this.waitForGuest(record);
     }
     if (record.kind === 'webview' && !record.shared) {
       // A frame that is not shared asks the user instead of denying: the approval shares it, and
       // the same approval covers the attach of this caller, so one request never prompts twice.
       await requirePermission(caller, 'share', record.url);
-      this.setFrameShared(id, true);
-      pushWorkspace('frames.command', { id, command: 'share', shared: true });
+      this.setFrameShared(record.id, true);
+      pushWorkspace('frames.command', { id: record.id, command: 'share', shared: true });
       caller = { ...caller, preauthorized: true };
     }
-    if (!record.contents) {
-      throw new Error(`The webview frame "${record.title}" has no guest yet. Wait a moment and attach again.`);
-    }
-    await requirePermission(caller, 'attach', record.contents.getURL());
-    const session: DebugSession = { contentsId: record.contents.id, owner: caller.principal, consoleEntries: [] };
-    record.contents.debugger.on('message', (_event, method: string, params: unknown) => {
-      this.captureConsole(session, method, params);
-    });
+    const contents = this.requireContents(record);
+    await requirePermission(caller, 'attach', contents.getURL());
+    const session: DebugSession = {
+      contentsId: contents.id,
+      owner: caller.principal,
+      consoleEntries: [],
+      onMessage: (_event, method: string, params: unknown) => {
+        this.captureConsole(session, method, params);
+      },
+    };
+    contents.debugger.on('message', session.onMessage);
     try {
-      record.contents.debugger.attach('1.3');
+      contents.debugger.attach('1.3');
     } catch (error) {
+      contents.debugger.removeListener('message', session.onMessage);
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`The debug session could not attach: ${message}`, { cause: error });
     }
@@ -451,6 +591,7 @@ class SessionService {
     } catch {
       // A detached guest needs no second detach.
     }
+    contents.debugger.removeListener('message', session.onMessage);
   }
 
   /**

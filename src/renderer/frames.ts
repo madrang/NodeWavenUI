@@ -8,6 +8,7 @@
  */
 
 import { readBridge } from '../shared/bridge.js';
+import { withFrameToken } from '../shared/frame-token.js';
 import { getWorkarea } from './workarea.js';
 
 /** The kind of one embedded frame. An iframe shares the workspace page, a webview runs its own guest process. */
@@ -137,7 +138,7 @@ function buildFramePanel(request: FrameBuildRequest): void {
     const webview = document.createElement('webview');
     webview.setAttribute('preload', `file://${appRoot}/src/preload/webview-preload.cjs`);
     // The token binds the guest to its frame record: the guest preload announces it.
-    webview.setAttribute('src', `${request.url}${request.url.includes('?') ? '&' : '?'}nvframe=${request.id}`);
+    webview.setAttribute('src', withFrameToken(request.url, request.id));
     webview.addEventListener('did-navigate', (event) => {
       const url = (event as Event & { url?: string }).url;
       if (typeof url === 'string' && url.length > 0) {
