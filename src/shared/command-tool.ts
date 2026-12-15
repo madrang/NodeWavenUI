@@ -1,7 +1,8 @@
 /**
  * The definitions of the command tools: name, description, and input schema of every tool that
  * runs system commands and tracks their processes. The main process attaches the handlers
- * (`src/main/command-service.ts`), and both surfaces serve the same list, like the page tools.
+ * (`src/main/command-service.ts`). The chat agent serves the list. The MCP host leaves it out,
+ * because the harness of the external agent carries its own command tools.
  */
 
 import type { WindowToolDefinition } from './window-tools.js';
@@ -51,3 +52,16 @@ export const COMMAND_TOOL_DEFINITIONS: readonly WindowToolDefinition[] = [
     },
   },
 ];
+
+/**
+ * True when the MCP host serves the tool of one name. The host leaves the command tools out: the
+ * harness of the external agent carries its own, so a second `run` there would only confuse it.
+ * The chat agent keeps them. The file tools stay out of the host for the same reason, and they
+ * never join its list.
+ *
+ * @param name The tool name.
+ * @returns True when the host lists and runs the tool.
+ */
+export function hostServesTool(name: string): boolean {
+  return !COMMAND_TOOL_DEFINITIONS.some((definition) => definition.name === name);
+}

@@ -10,6 +10,7 @@ import {
   matchingRule,
   outranks,
   principalLevel,
+  WINDOW_SHARE_ACTION,
 } from '../../dist/shared/permissions.js';
 import type { PermissionRule, PermissionTarget } from '../../dist/shared/permissions.js';
 
@@ -39,7 +40,37 @@ describe('the permission defaults', () => {
 
   it('asks for other window actions of the agent', () => {
     expect(decidePermission('agent', 'evaluate', windowTarget, [])).to.equal('ask');
-    expect(decidePermission('mcp', 'navigate', windowTarget, [])).to.equal('ask');
+    expect(decidePermission('agent', 'navigate', windowTarget, [])).to.equal('ask');
+  });
+
+  it('asks the MCP host for the share of a webview guest alone, and a deny rule still refuses it', () => {
+    /** Every target a tool of the host checks, with one action of it. Storage stays closed. */
+    const targets: readonly { readonly action: string; readonly target: PermissionTarget }[] = [
+      { action: 'open', target: windowTarget },
+      { action: 'navigate', target: windowTarget },
+      { action: 'evaluate', target: windowTarget },
+      { action: 'tasks', target: { kind: 'tool', name: 'tasks' } },
+    ];
+    for (const item of targets) {
+      // The host shows no card, so the default of each target is allow, authorized or not.
+      expect(decidePermission('mcp', item.action, item.target, []), item.action).to.equal('allow');
+      expect(decidePermission('mcp', item.action, item.target, [], true), item.action).to.equal('allow');
+      // A deny rule decides before the defaults.
+      const denies = [rule({ principal: 'mcp', resource: item.target.kind, effect: 'deny' })];
+      expect(decidePermission('mcp', item.action, item.target, denies), item.action).to.equal('deny');
+    }
+    expect(decidePermission('mcp', 'set', storageTarget, [])).to.equal('deny');
+    // A page that the user did not share stays private until a card says otherwise: the share asks
+    // from the host too, a rule or a preauthorized call lifts it, and a deny rule refuses it.
+    const share = { action: WINDOW_SHARE_ACTION, target: windowTarget };
+    expect(decidePermission('mcp', share.action, share.target, [])).to.equal('ask');
+    expect(decidePermission('mcp', share.action, share.target, [], true)).to.equal('allow');
+    expect(decidePermission('mcp', share.action, share.target, [rule({ principal: 'mcp', resource: 'window' })])).to.equal(
+      'allow',
+    );
+    expect(decidePermission('mcp', share.action, share.target, [rule({ principal: 'mcp', resource: 'window', effect: 'deny' })])).to.equal(
+      'deny',
+    );
   });
 
   it('asks for agent file reads and denies agent file writes', () => {

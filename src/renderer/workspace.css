@@ -257,32 +257,16 @@ body.framed #app-header {
   flex: none;
 }
 
-/* The workspace placeholder of the center column, shown while the settings view stays closed. */
+/* The background of the center column, shown while no view stays open. It fills the column and
+   takes the drop of files; the view folder `views/workarea-empty` holds everything inside. The
+   container scrolls when the view outgrows it. */
 #workarea-empty {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
+  overflow: auto;
   color: var(--muted);
-}
-
-.workarea-box {
-  width: 300px;
-  max-width: 85%;
-  height: 170px;
-  border: 1.5px dashed color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: 14px;
-  display: grid;
-  place-items: center;
-  font-size: 14px;
-  color: var(--text);
-}
-
-.workarea-note {
-  font-size: 12px;
 }
 
 /* One column drag handle: the rail on the left, the chat column on the right. The quiet border

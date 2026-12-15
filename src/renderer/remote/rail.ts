@@ -23,9 +23,11 @@ import {
   approvalTone,
   buildRailCard,
   buildRailGroup,
+  nestTaskTree,
   patchTone,
   railTime,
   railTimeTitle,
+  taskBlockers,
   taskState,
   taskTone,
   type RailCard,
@@ -75,6 +77,8 @@ export interface RailTask {
   readonly category?: string;
   readonly priority?: number;
   readonly goals?: readonly { text: string; met: boolean }[];
+  /** The tasks the record waits for before it may run. */
+  readonly blockedBy?: readonly string[];
 }
 
 /** The slice of one scheduled job the schedule panel reads. */
@@ -326,14 +330,31 @@ function patchEvent(record: RailPatch, task: { readonly title: string } | undefi
   };
 }
 
+/** Reads the blockers that still hold one task record, in the English wording of the page: the
+ * title of each record it waits for, with the label of its status. A blocker whose record left the
+ * list reads by its id. The tab of a record reads the same names. */
+export function taskBlockerNames(
+  task: { readonly blockedBy?: readonly string[]; readonly status?: string },
+  records: readonly { readonly id: string; readonly title: string; readonly status?: string }[],
+): string[] {
+  return taskBlockers(task, records, {
+    status: (status) => TASK_LABELS[status] ?? status,
+    missing: (id) => `${id} (no record)`,
+  });
+}
+
 /** Reads the origin line of one task card: the user, the agent of a top record, or the child of
- * another record, with the short id of its parent. A child record always comes from an agent, so
- * the line names its parent alone. */
-function taskOrigin(task: RailTask): string {
+ * another record, named by the title of its parent. A child record always comes from an agent, so
+ * the line names its parent alone. A parent that left the list reads by the short id. */
+function taskOrigin(task: RailTask, records: readonly RailTask[]): string {
   if (task.origin === 'user') {
     return 'user';
   }
-  return task.parentTaskId ? `child of ${task.parentTaskId.slice(0, 8)}` : 'agent';
+  if (task.parentTaskId) {
+    const parent = records.find((record) => record.id === task.parentTaskId)?.title ?? task.parentTaskId.slice(0, 8);
+    return `child of ${parent}`;
+  }
+  return 'agent';
 }
 
 /** Reads the chips of one task card: the category of the record, its place in the queue off the
@@ -358,9 +379,10 @@ function taskChips(task: RailTask): RailChip[] {
 }
 
 /** Reads one task record as a row, for the events panel and the tasks panel. The time reads the
- * settle, else the dispatch, else the create. */
-function taskEvent(task: RailTask): RailEvent {
+ * settle, else the dispatch, else the create. A record that waits on its blockers names each one. */
+function taskEvent(task: RailTask, records: readonly RailTask[]): RailEvent {
   const stamp = task.settledAt ?? task.dispatchedAt ?? task.createdAt;
+  const blockers = taskBlockerNames(task, records);
   return {
     id: task.id,
     kind: 'task',
@@ -369,8 +391,9 @@ function taskEvent(task: RailTask): RailEvent {
       tip: tipOf(task.title, 'Open the task record.'),
       time: railTime(stamp),
       timeTitle: railTimeTitle(stamp),
-      origin: taskOrigin(task),
+      origin: taskOrigin(task, records),
       chips: taskChips(task),
+      ...(blockers.length > 0 ? { blockers: { label: 'Blocked by:', names: blockers } } : {}),
     },
     sortTime: Date.parse(stamp) || 0,
     state: taskState(task.status),
@@ -624,8 +647,9 @@ export class PhoneRail {
   }
 
   /** Reads the task records of the server as rows, for the events panel and the tasks panel. */
-  private taskRows(): RailEvent[] {
-    return this.deps.tasks().map(taskEvent);
+  private taskRows(): { readonly event: RailEvent; readonly task: RailTask }[] {
+    const records = this.deps.tasks();
+    return records.map((task) => ({ task, event: taskEvent(task, records) }));
   }
 
   /** Re-renders the filter chips from the active filter. */
@@ -646,7 +670,7 @@ export class PhoneRail {
    * then the settled cards, newest first. */
   private renderEvents(): void {
     this.eventList.replaceChildren();
-    const merged = [...this.approvals, ...this.patchRows(), ...this.taskRows()].sort(sortFeed);
+    const merged = [...this.approvals, ...this.patchRows(), ...this.taskRows().map((row) => row.event)].sort(sortFeed);
     const visible = merged.filter((event) =>
       this.filter === 'all' ? true : this.filter === 'pending' ? event.state === 'pending' : event.state === 'completed',
     );
@@ -674,30 +698,44 @@ export class PhoneRail {
     this.eventCount.textContent = pendingCount === 1 ? '1 pending' : `${pendingCount} pending`;
   }
 
-  /** Renders the tasks panel in three groups, in the order of the feed: the records that wait for
-   * the user, oldest first, then the live records, then the settles, newest first. Every card
-   * opens the tab of its record. */
+  /** Renders the tasks panel in three groups: the records that wait for the user, then the live
+   * records, then the settles. A family of records lists as one tree, so each child sits under its
+   * parent, and the family takes the group of its most urgent member. The heading counts the
+   * families of its group. Every card opens the tab of its record. */
   private renderTasks(): void {
     this.taskList.replaceChildren();
-    const rows = this.taskRows().sort(sortFeed);
+    const nodes = nestTaskTree(
+      this.taskRows().map(({ task, event }) => ({
+        id: task.id,
+        parentTaskId: task.parentTaskId,
+        sortTime: event.sortTime,
+        state: event.state,
+        event,
+      })),
+      (left, right) => sortFeed(left.event, right.event),
+    );
     for (const group of TASK_GROUPS) {
-      const members = rows.filter((event) => event.state === group.state);
+      const members = nodes.filter((node) => node.familyState === group.state);
       if (members.length === 0) {
         continue;
       }
-      const section = buildRailGroup(`${group.label} (${members.length})`);
-      for (const event of members) {
+      const families = members.filter((node) => node.depth === 0).length;
+      const section = buildRailGroup(`${group.label} (${families})`);
+      for (const { row, depth } of members) {
         section.append(
-          buildRailCard(cardOf(event), () => {
-            if (typeof event.id === 'string') {
-              this.openSubject({ kind: 'task', id: event.id });
-            }
-          }),
+          buildRailCard(
+            // A child names no parent again, because the indent says it: an empty origin builds none.
+            depth > 0 ? { ...cardOf(row.event), origin: '' } : cardOf(row.event),
+            () => {
+              this.openSubject({ kind: 'task', id: row.id });
+            },
+            depth,
+          ),
         );
       }
       this.taskList.append(section);
     }
-    if (rows.length === 0) {
+    if (nodes.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'rail-empty';
       empty.textContent = 'No task record exists.';

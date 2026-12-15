@@ -201,6 +201,9 @@ export type PermissionTarget =
 /** The window actions that only read. */
 export const WINDOW_READ_ACTIONS: ReadonlySet<string> = new Set(['attach', 'screenshot', 'console.read']);
 
+/** The window action that shares a webview guest that is not shared, so a caller may attach to it. */
+export const WINDOW_SHARE_ACTION = 'share';
+
 /**
  * Checks that a value is a valid PermissionRule.
  * Use this guard where rules arrive without type backing, above all from the persisted record.
@@ -379,9 +382,11 @@ export function matchingRuleDecision(
 
 /**
  * Runs the decision pipeline for one guarded call.
- * The rules decide first, then the defaults apply: `user` and `plugin` allow, `agent` and `mcp` allow window reads
- * and window detach, ask for other window actions, ask for file reads, file patch proposals, and command runs, ask
- * for tool calls, and deny storage.
+ * The rules decide first, then the defaults apply: `user` and `plugin` allow. `mcp` asks for one
+ * call alone, the share of a webview guest that is not shared, because the MCP host shows no other
+ * card: it allows every target but storage. `agent` allows window reads and window detach, asks
+ * for other window actions, asks for file reads, file patch proposals, and command runs, asks for
+ * tool calls, and denies storage.
  * A preauthorized call turns the ask defaults into allow, so one call never prompts twice. Rules and deny
  * defaults still decide, so a deny rule below a higher-level allow keeps its block.
  * The storage shares of the chat agent sit behind the guarded storage wrapper: a matching rule
@@ -407,6 +412,17 @@ export function decidePermission(
   }
   if (principal === 'user' || principal === 'plugin') {
     return 'allow';
+  }
+  // The caller of the MCP host holds the access token of the host, and the host shows no card. The
+  // rules decided above, so a deny rule still refuses the host. Storage stays closed, because no
+  // tool of the host reads one.
+  if (principal === 'mcp') {
+    // A page that the user did not share stays private until a card says otherwise, whatever
+    // principal asks to attach to it.
+    if (target.kind === 'window' && action === WINDOW_SHARE_ACTION) {
+      return preauthorized ? 'allow' : 'ask';
+    }
+    return target.kind === 'storage' ? 'deny' : 'allow';
   }
   if (target.kind === 'window') {
     if (WINDOW_READ_ACTIONS.has(action) || action === 'detach') {

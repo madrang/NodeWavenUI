@@ -77,7 +77,7 @@ import { log } from './logger.js';
 import type { PatchNotice, PatchStore } from './patch-store.js';
 import type { TaskStore } from './task-store.js';
 import type { TaskTemplateStore } from './task-templates.js';
-import type { EvidenceVerification, TaskToolDeps } from './task-tools.js';
+import { createHostTasksTool, type EvidenceVerification, type TaskToolDeps } from './task-tools.js';
 import type { ProviderHealth } from './provider-health.js';
 import type { ProviderCatalog } from './provider-catalog.js';
 
@@ -1652,6 +1652,37 @@ export class ChatEngine {
       dispatchAllowed: () => agentToolRule('tasks', this.deps.gate.listRules())?.effect === 'allow',
       source: chat ? chatAgentSource(chat.id) : CHAT_AGENT_SOURCE,
     };
+  }
+
+  /** The `tasks` tool for the MCP host, a caller that holds no chat: the same store and callbacks
+   * as the tool of a turn, and no permission card, because the cards belong to the chat agent. */
+  hostTasksTool(source: string | null): AgentTool {
+    return createHostTasksTool(
+      {
+        store: this.deps.tasks,
+        templates: this.deps.templates,
+        dispatch: (id, mode, sessionFileId) => this.dispatch(id, mode, sessionFileId),
+        retry: (id, mode, sessionFileId) => this.retryTask(id, mode, sessionFileId),
+        send: (id, message) => this.sendTask(id, message),
+        verifyEvidence: (task, evidence) => this.verifyTaskEvidence(task, evidence),
+        readEntries: (task) => this.taskTranscript(task),
+        // The host tool refuses the name action before this callback runs.
+        setTaskName: async () => {
+          throw new Error('Action name serves a chat session. The MCP host holds no chat.');
+        },
+        chatId: 0,
+        sessionFileId: null,
+        workspaceAskLimit: () => this.deps.settings.loadTaskAskLimit(),
+        pendingRequests: () => this.deps.gate.pendingRequests?.() ?? [],
+        // The host tool writes the source of the call, its own check, and the operator flag over
+        // these deps.
+        check: this.deps.gate,
+        dispatchAllowed: () => false,
+        source: '',
+      },
+      this.deps.gate,
+      source,
+    );
   }
 
   /** Delivers one task message into a chat: the entry lands for the next loop step, and an idle

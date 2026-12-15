@@ -1250,6 +1250,12 @@ body.rail-open #rail-scrim {
   font-size: 11px;
 }
 
+/* The blockers of one task card: the line names each record it waits for, in the color of a queued
+   state. */
+.task-card-goal.task-card-blockers {
+  color: var(--warning, var(--chart-3));
+}
+
 /* The plan of one task card: each step carries the mark of its state in place of a number. */
 .task-card-plan {
   display: flex;

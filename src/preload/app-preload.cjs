@@ -5,7 +5,7 @@
  * preload instead.
  */
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const CHANNEL = 'nodewavenui';
 
@@ -51,6 +51,8 @@ const bridge = {
     platform: () => ipcRenderer.invoke(`${CHANNEL}:app:platform`),
     pickDirectory: (title) => ipcRenderer.invoke(`${CHANNEL}:app:pickDirectory`, title),
     setColorScheme: (scheme) => ipcRenderer.invoke(`${CHANNEL}:app:setColorScheme`, scheme),
+    // A file the user drops into the page carries no path in the sandboxed page. The preload reads it.
+    pathForFile: (file) => webUtils.getPathForFile(file),
   },
   windows: {
     resizeLocked: (width, height) => ipcRenderer.invoke(`${CHANNEL}:windows:resizeLocked`, width, height),

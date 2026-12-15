@@ -52,7 +52,7 @@ import { appendCodeRuns, buildDiff, renderMarkdown } from '../text/render.js';
 import { describeChange } from '../text/diff.js';
 import { PermissionRequestElement, type PermissionResolveDetail } from '../permission-request-element.js';
 import type { PickListItem } from '../pick-list/pick-list.js';
-import { PhoneRail, type RailFileRoot, type RailSubject, scheduleLabel } from './rail.js';
+import { PhoneRail, type RailFileRoot, type RailSubject, scheduleLabel, taskBlockerNames } from './rail.js';
 import { ChatMirror, type MirrorChange, type MirrorChat } from './chat-mirror.js';
 import {
   buildStatusChoice,
@@ -112,6 +112,8 @@ interface TaskItem {
   /** `user` or `agent`. An agent task names its parent while it has one. */
   readonly origin?: string;
   readonly parentTaskId?: string | null;
+  /** The tasks the record waits for before it may run. */
+  readonly blockedBy?: readonly string[];
   /** The caps of the record. A null cap never binds. The ask limit takes the default of the workspace. */
   readonly maxTokens: number | null;
   readonly maxTurns: number | null;
@@ -1228,11 +1230,27 @@ function taskCardHead(task: TaskItem, statusControl: HTMLElement | null = null):
   return head;
 }
 
-/** Builds the body of one task card: the head, the brief, and the goal. */
+/** Builds the body of one task card: the head, the parent and the blockers of the record, the brief,
+ * and the goal. A child names its parent, and a record that waits on its blockers names each one. */
 function taskCardBody(task: TaskItem, statusControl: HTMLElement | null = null): HTMLElement {
   const body = document.createElement('div');
   body.className = 'task-card-body';
   body.append(taskCardHead(task, statusControl));
+  if (task.parentTaskId) {
+    const parent = state.tasks.records.find((candidate) => candidate.id === task.parentTaskId);
+    const line = document.createElement('p');
+    line.className = 'task-card-goal';
+    line.textContent = `Parent: ${parent?.title ?? task.parentTaskId.slice(0, 8)}`;
+    body.append(line);
+  }
+  // The blockers read the way the cards of the rail name them.
+  const blockers = taskBlockerNames(task, state.tasks.records);
+  if (blockers.length > 0) {
+    const line = document.createElement('p');
+    line.className = 'task-card-goal task-card-blockers';
+    line.textContent = `Blocked by: ${blockers.join(', ')}`;
+    body.append(line);
+  }
   if (task.description) {
     const description = document.createElement('div');
     description.className = 'md-body task-card-description';
@@ -1407,6 +1425,16 @@ function taskCard(task: TaskItem | undefined): HTMLElement {
     renderOpenTabs('task', 'job');
   });
   row.append(edit);
+  // A child opens the tab of its parent, the way the tasks panel nests it under that parent.
+  if (task.parentTaskId) {
+    const parentId = task.parentTaskId;
+    const parent = document.createElement('button');
+    parent.textContent = 'Open parent';
+    parent.addEventListener('click', () => {
+      openTab({ kind: 'task', id: parentId });
+    });
+    row.append(parent);
+  }
   if (task.status === 'draft') {
     const start = document.createElement('button');
     start.className = 'primary';

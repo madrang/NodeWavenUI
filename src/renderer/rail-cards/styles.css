@@ -97,9 +97,36 @@
   color: var(--text);
 }
 
+/* A child of the tasks panel sits under the card of its parent: it indents by its depth, and a
+   rule at its left marks the family. The script sets the depth on the card. */
+.rail-card.child {
+  margin-left: calc(var(--depth, 0) * 14px);
+  box-shadow: inset 2px 0 0 var(--border);
+}
+
+/* The blockers of a row that waits on other records: the words of the list, then the name of each
+   blocker on one line, in the color of a queued state, because the row waits its turn. A name
+   that does not fit ends in an ellipsis, and the tip of the line holds the whole name. */
+.rail-card-blockers {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--warning, var(--chart-3));
+}
+
+.rail-card-blocker {
+  padding-left: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* A row that ended well, or that a cancel, a dismissal, or a resolution set aside, recedes under
-   the rows that still matter: its title reads in the muted color. A row that failed keeps the
-   text color. */
+ * the rows that still matter: its title reads in the muted color. A row that failed keeps the
+ * text color. */
 .rail-card.completed[data-tone='done'] .rail-card-title,
 .rail-card.completed[data-tone='quiet'] .rail-card-title {
   font-weight: 500;

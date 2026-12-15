@@ -53,6 +53,9 @@ export interface BridgeApp {
   /** Forces the color scheme of the native UI of the app, `dark` or `light`. The popup of a select
    * is a native widget, and it paints with the colors of this scheme. */
   setColorScheme(scheme: 'dark' | 'light'): Promise<void>;
+  /** Reads the absolute path of one file the user dropped into the page. The path lives in the
+   * preload alone, so the page hands the file over. Empty when the file sits in no folder. */
+  pathForFile(file: File): string;
 }
 
 /** The window placement of one app window. */

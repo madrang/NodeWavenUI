@@ -4,9 +4,12 @@
  * the patch events, and feeds the later commit title. Every other action serves the dispatchable
  * task records. The completion signal lives here as an action, not in the end of a turn: the
  * session agent calls complete when its goal holds, and the task waits for the user review.
+ * The MCP host serves the same definition over `createHostTasksTool`: there no chat owns a record,
+ * and the host owns every record with no card.
  */
 
-import type { AgentTool, AgentToolOutput } from './agent-tools.js';
+import type { AgentTool, AgentToolOutput, PermissionCheck } from './agent-tools.js';
+import { TASK_TOOL_DEFINITION } from '../shared/task-tool.js';
 import {
   TASK_MIN_TOKEN_CAP,
   TASK_MIN_TURN_CAP,
@@ -81,6 +84,22 @@ export interface TaskToolDeps {
   readonly dispatchAllowed: () => boolean;
   /** The source the permission check attributes its request to. */
   readonly source: string;
+  /** True when the caller acts for the operator and holds no chat, the way the MCP host does. The
+   * ownership guards pass then, and a deny rule on the tool alone refuses the caller. Absent on the
+   * tool set of a chat. */
+  readonly operator?: boolean;
+}
+
+/** True when the chat of the tool set owns the record: it runs the session of the record, or it
+ * created the record. The operator through the MCP host owns every record. */
+function owns(deps: TaskToolDeps, record: TaskRecord): boolean {
+  return Boolean(deps.operator) || record.sessionChatId === deps.chatId || record.originChatId === deps.chatId;
+}
+
+/** True when the chat of the tool set runs the session of the record. The operator through the MCP
+ * host reads as the session. */
+function runs(deps: TaskToolDeps, record: TaskRecord): boolean {
+  return Boolean(deps.operator) || record.sessionChatId === deps.chatId;
 }
 
 /** Reads one optional string argument. */
@@ -257,13 +276,25 @@ function goalIndexOf(record: TaskRecord, args: Record<string, unknown>): number 
 
 /** Renders one record as the one-line form the list action shows. */
 function taskLine(task: TaskRecord): string {
+  const parent = task.parentTaskId ? ` parent ${shortId(task.parentTaskId)}` : '';
   const blocked = task.blockedBy.length > 0 ? ` blockedBy ${task.blockedBy.map(shortId).join(',')}` : '';
   const session = task.sessionFileId ? ` session ${task.sessionFileId}` : '';
   const cause = task.endCause ? `: ${task.endCause}` : '';
   const priority = task.priority === TASK_PRIORITY_DEFAULT ? '' : ` prio ${task.priority}`;
   const goals =
     task.goals.length > 0 ? ` (${task.goals.filter((goal) => goal.met).length}/${task.goals.length} goals)` : '';
-  return `${shortId(task.id)} [${task.status}${cause}]${task.goal ? ' (goal)' : ''}${goals}${priority}${blocked}${session} ${task.title}`;
+  return `${shortId(task.id)} [${task.status}${cause}]${task.goal ? ' (goal)' : ''}${goals}${priority}${parent}${blocked}${session} ${task.title}`;
+}
+
+/** The actions of one record the caller of the tool set may run. A chat reads its own actions. The
+ * operator through the MCP host holds no chat, so the record reads as one the operator owns whole:
+ * the operator is its session and its origin, and the row names every action of the record. The
+ * chat id 0 belongs to no chat. */
+function recordActions(deps: TaskToolDeps, task: TaskRecord): readonly string[] {
+  if (deps.operator) {
+    return taskActionsFor({ ...task, sessionChatId: 0, originChatId: 0 }, 0);
+  }
+  return taskActionsFor(task, deps.chatId);
 }
 
 /** Renders one record whole, for the read action and the settle answers of the wait. */
@@ -287,7 +318,7 @@ function taskDetail(deps: TaskToolDeps, task: TaskRecord): string {
     `asks: ${task.asks}${
       typeof task.maxAsks !== 'number' ? ' (the default of the workspace applies)' : ` of ${task.maxAsks}`
     } this stretch`,
-    `actions (this chat): ${taskActionsFor(task, deps.chatId).join(', ')}`,
+    `${deps.operator ? 'actions' : 'actions (this chat)'}: ${recordActions(deps, task).join(', ')}`,
   ];
   if (task.endCause) {
     rows.push(`cause: ${task.endCause}`);
@@ -376,7 +407,8 @@ async function runCreate(deps: TaskToolDeps, args: Record<string, unknown>): Pro
     description: optionalString(args, 'description') ?? template?.description ?? '',
     goal: optionalString(args, 'goal') ?? template?.goal ?? '',
     origin: 'agent',
-    originChatId: deps.chatId,
+    // The operator through the MCP host holds no chat, so the record names no origin chat.
+    originChatId: deps.operator ? null : deps.chatId,
     originSessionFileId: deps.sessionFileId,
     parentTaskId: optionalString(args, 'parentTaskId'),
     blockedBy: optionalStringList(args, 'blockedBy') ?? [],
@@ -456,7 +488,7 @@ async function runPlan(deps: TaskToolDeps, args: Record<string, unknown>): Promi
   const id = requireId(args);
   const steps = readPlanSteps(args);
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId) {
+  if (!runs(deps, record)) {
     throw new Error(`Only the session that runs task ${id} may write its plan.`);
   }
   const updated = await deps.store.setPlan(record.id, steps);
@@ -471,7 +503,7 @@ async function runPlan(deps: TaskToolDeps, args: Record<string, unknown>): Promi
 async function runGoals(deps: TaskToolDeps, args: Record<string, unknown>): Promise<AgentToolOutput> {
   const id = requireId(args);
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId && record.originChatId !== deps.chatId) {
+  if (!owns(deps, record)) {
     throw new Error(`The chat of this turn may not set the goals of task ${id}. Only its session and its origin chat may.`);
   }
   const texts = optionalStringList(args, 'goals');
@@ -486,12 +518,45 @@ async function runGoals(deps: TaskToolDeps, args: Record<string, unknown>): Prom
   return { text: `The checklist of task ${id} holds ${texts.length} goals.` };
 }
 
+/** Runs the parent action: the session chat and the origin chat set the parent of a task. The
+ * argument names the new parent by its id or by the start of it, and an empty text or a null
+ * clears the link. A call that names no argument refuses, and so does an argument of another
+ * shape, so a damaged call never clears a link. */
+async function runParent(deps: TaskToolDeps, args: Record<string, unknown>): Promise<AgentToolOutput> {
+  const id = requireId(args);
+  const record = recordOf(deps, id);
+  if (!owns(deps, record)) {
+    throw new Error(`The chat of this turn may not set the parent of task ${id}. Only its session and its origin chat may.`);
+  }
+  // A text names the parent: the id of a record, or an empty text that clears the link. A null
+  // clears the link too: it is the clear an agent of the MCP host sends. Every other shape
+  // refuses, because the reader of an optional string reads it as absent.
+  const named = args['parentTaskId'];
+  if (typeof named !== 'string' && !(typeof named === 'object' && !named)) {
+    throw new Error('The argument "parentTaskId" needs the id of the parent task, or an empty string or a null for no parent.');
+  }
+  const parentTaskId = typeof named === 'string' ? named : null;
+  if (parentTaskId && !deps.store.resolve(parentTaskId)) {
+    throw new Error(`The parent task ${parentTaskId} matches no record, or its start matches several.`);
+  }
+  const updated = await deps.store.update(record.id, { parentTaskId });
+  if (!updated) {
+    throw new Error(`Task ${id} cannot sit under itself or under one of its own children. Action list prints an id for each task.`);
+  }
+  return {
+    text:
+      updated.parentTaskId ?
+        `Task ${id} now sits under the parent ${updated.parentTaskId}.` :
+        `Task ${id} sits under no parent.`,
+  };
+}
+
 /** Runs the prove action. Only the session agent meets a goal, and only with evidence the engine
  * verifies. */
 async function runProve(deps: TaskToolDeps, args: Record<string, unknown>): Promise<AgentToolOutput> {
   const id = requireId(args);
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId) {
+  if (!runs(deps, record)) {
     throw new Error(`Only the session that runs task ${id} may prove its goals. Wait for it with action wait instead.`);
   }
   const index = goalIndexOf(record, args);
@@ -517,7 +582,7 @@ async function runProve(deps: TaskToolDeps, args: Record<string, unknown>): Prom
 function runRead(deps: TaskToolDeps, args: Record<string, unknown>): AgentToolOutput {
   const record = recordOf(deps, requireId(args));
   if (args['part'] === 'entries') {
-    if (record.sessionChatId !== deps.chatId && record.originChatId !== deps.chatId) {
+    if (!owns(deps, record)) {
       throw new Error(`The chat of this turn may not read the session of task ${record.id}. Only its session and its origin chat may.`);
     }
     const transcript = deps.readEntries(record);
@@ -534,7 +599,7 @@ async function runSend(deps: TaskToolDeps, args: Record<string, unknown>): Promi
   const id = requireId(args);
   const message = requireString(args, 'message');
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId && record.originChatId !== deps.chatId) {
+  if (!owns(deps, record)) {
     throw new Error(`The chat of this turn may not steer task ${id}. Only its session and its origin chat may send into it.`);
   }
   return { text: await deps.send(record.id, message) };
@@ -546,7 +611,7 @@ async function runAsk(deps: TaskToolDeps, args: Record<string, unknown>): Promis
   const id = requireId(args);
   const question = requireString(args, 'question');
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId) {
+  if (!runs(deps, record)) {
     throw new Error(`Only the session that runs task ${id} may ask its operator. Wait for it with action wait instead.`);
   }
   // The limit that binds is the limit of the record, else the default of the workspace. A limit
@@ -584,7 +649,7 @@ async function runComplete(deps: TaskToolDeps, args: Record<string, unknown>): P
   const result = requireString(args, 'result');
   const evidence = optionalString(args, 'evidence');
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId) {
+  if (!runs(deps, record)) {
     throw new Error(`Only the session that runs task ${id} may complete it. Wait for it with action wait instead.`);
   }
   // A checklist holds the completion back until a proof met every goal.
@@ -606,7 +671,7 @@ async function runFail(deps: TaskToolDeps, args: Record<string, unknown>): Promi
   const id = requireId(args);
   const reason = optionalString(args, 'reason');
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId) {
+  if (!runs(deps, record)) {
     throw new Error(`Only the session that runs task ${id} may fail it.`);
   }
   const updated = await deps.store.fail(record.id, reason, 'agent');
@@ -672,7 +737,7 @@ async function runCancel(deps: TaskToolDeps, args: Record<string, unknown>): Pro
   const id = requireId(args);
   const reason = optionalString(args, 'reason');
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId && record.originChatId !== deps.chatId) {
+  if (!owns(deps, record)) {
     throw new Error(`The chat of this turn may not cancel task ${id}. Only its session and its origin chat may stop it.`);
   }
   const updated = await deps.store.cancel(record.id, reason, 'agent');
@@ -688,7 +753,7 @@ async function runCancel(deps: TaskToolDeps, args: Record<string, unknown>): Pro
 async function runReopen(deps: TaskToolDeps, args: Record<string, unknown>): Promise<AgentToolOutput> {
   const id = requireId(args);
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId && record.originChatId !== deps.chatId) {
+  if (!owns(deps, record)) {
     throw new Error(`The chat of this turn may not reopen task ${id}. Only its session and its origin chat may resubmit it.`);
   }
   if (!deps.dispatchAllowed()) {
@@ -707,7 +772,7 @@ async function runReopen(deps: TaskToolDeps, args: Record<string, unknown>): Pro
 async function runRetry(deps: TaskToolDeps, args: Record<string, unknown>): Promise<AgentToolOutput> {
   const id = requireId(args);
   const record = recordOf(deps, id);
-  if (record.sessionChatId !== deps.chatId && record.originChatId !== deps.chatId) {
+  if (!owns(deps, record)) {
     throw new Error(`The chat of this turn may not retry task ${id}. Only its session and its origin chat may retry it.`);
   }
   const mode = args['mode'] === 'session' ? 'session' : 'new-session';
@@ -721,175 +786,7 @@ async function runRetry(deps: TaskToolDeps, args: Record<string, unknown>): Prom
 /** Builds the `tasks` tool: the naming surface and the dispatchable records in one. */
 export function createTasksTool(deps: TaskToolDeps): AgentTool {
   return {
-    name: 'tasks',
-    description:
-      'Manages the tasks of the workspace. Action name titles the work of this chat: it renames the tab, groups the patch events, and feeds the commit title. The other actions serve the dispatchable task records: create starts a draft (title, description, goal, workPath, maxAsks, parentTaskId, blockedBy, the caps maxTokens, maxTurns, timeLimitMs, and the plan), dispatch binds one to a chat session, list and read inspect them (list narrows by status or parentTaskId, and read answers the record or the transcript of the session), send steers a task session, plan replaces the steps of the plan of the task the session runs (only the session agent), goals replaces the checklist of a task (its session or its origin chat), prove meets one goal of the checklist with a proof list that the engine verifies (only the session agent), ask puts a question to the operator and blocks the task until the answer arrives (only the session agent; a limit of the record or of the workspace counts the asks of the running stretch, and a spent limit refuses the ask), templates lists the task templates of the workspace, complete and fail settle the work of the session agent (only the session agent), wait blocks until review or a terminal state, cancel stops a task of this chat, and reopen returns one settled task of this chat to a draft that the user approves and dispatches again. retry returns one failed task of this chat and the children it failed to the queue, on a new session or on the session the call names. A task leaves the queue only when every blockedBy task reached done. A budget that runs low or a time limit that passes wraps the session up: it keeps the write-back tools only, and the task then ends as exhausted or timeout unless the agent settles it.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: [
-            'name',
-            'create',
-            'dispatch',
-            'list',
-            'read',
-            'send',
-            'plan',
-            'goals',
-            'prove',
-            'ask',
-            'templates',
-            'complete',
-            'fail',
-            'wait',
-            'cancel',
-            'reopen',
-            'retry',
-          ],
-          description: 'The task action to run.',
-        },
-        title: { type: 'string', description: 'The task title. Actions name and create.' },
-        description: { type: 'string', description: 'The task description: the later commit description on name, the brief on create.' },
-        goal: {
-          type: ['string', 'integer'],
-          description:
-            'The completion test in prose on create. On prove, the goal to meet: its number from 1, or its text. Actions create and prove.',
-        },
-        goals: {
-          type: 'array',
-          items: { type: 'string' },
-          description:
-            'The checklist of the task: one goal per item. Each goal stays open until the session proves it, and complete refuses while one is open. Actions create and goals.',
-        },
-        evidence: {
-          type: 'string',
-          description: 'The evidence of the goal test, as text. Action complete only.',
-        },
-        proof: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              kind: { type: 'string', enum: ['patch', 'command'] },
-              id: { type: 'integer' },
-              command: { type: 'string' },
-            },
-            required: ['kind'],
-          },
-          description:
-            'The proof of a goal, as a list. Each item names a patch this session proposed (kind patch, id), or a command this session ran (kind command, command). The engine verifies each item. Action prove only.',
-        },
-        parentTaskId: {
-          type: 'string',
-          description: 'The task this one was spawned from on create. On list, the parent whose children the rows name.',
-        },
-        blockedBy: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Task ids that must reach done before this task may run. Action create only.',
-        },
-        maxTokens: {
-          type: 'integer',
-          description: `The token cap of the whole task: prompt and completion tokens summed over its rounds. Absent means no cap. The smallest cap is ${TASK_MIN_TOKEN_CAP}. Action create only.`,
-        },
-        maxTurns: {
-          type: 'integer',
-          description: `The round cap of the whole task. Absent means no cap. The smallest cap is ${TASK_MIN_TURN_CAP}. Action create only.`,
-        },
-        timeLimitMs: {
-          type: 'integer',
-          description: 'The wall-clock cap of one running stretch, in milliseconds. Absent means no cap. Action create only.',
-        },
-        maxAsks: {
-          type: 'integer',
-          description:
-            'The questions one running stretch of the task allows. Absent means the default of the workspace applies, which is no limit when the workspace sets none. 0 turns asking off for the task. Action create only.',
-        },
-        retries: {
-          type: 'integer',
-          description:
-            'How many times the session retries a round its provider failed on the same connection. Absent means two. Action create only.',
-        },
-        fallbacks: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: { providerId: { type: 'string' }, model: { type: 'string' } },
-            required: ['providerId', 'model'],
-          },
-          description:
-            'The connections the session tries in order when its own fails. Absent means the other accounts of the registry. Action create only.',
-        },
-        priority: {
-          type: 'integer',
-          description: 'The place of the task in the queue, from 0 to 10. The queue starts the higher numbers first. Absent means 5. Action create only.',
-        },
-        plan: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'The steps of the plan of the task, in order. Each starts pending. Action create only.',
-        },
-        steps: {
-          type: 'array',
-          items: {
-            anyOf: [
-              { type: 'string' },
-              {
-                type: 'object',
-                properties: {
-                  text: { type: 'string' },
-                  state: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
-                },
-                required: ['text'],
-              },
-            ],
-          },
-          description:
-            'The plan of the task, in order: the step texts, or objects with a text and a state. The list replaces the stored plan. Action plan only.',
-        },
-        id: {
-          type: 'string',
-          description: 'The task id, full or the short start that action list prints. Every action but name, create, and list.',
-        },
-        part: {
-          type: 'string',
-          enum: ['record', 'entries'],
-          description:
-            'What read answers: the record (the default), or the transcript of the session of the task. Action read only.',
-        },
-        question: {
-          type: 'string',
-          description:
-            'The question of the session for the operator: one focused question that a sentence answers, with what the session tried. A last resort for a decision that belongs to the operator. The task waits (blocked) until the operator answers. Action ask only.',
-        },
-        template: {
-          type: 'string',
-          description:
-            'The id of a task template to copy: its title, its brief, its goal, its checklist, its plan, and its category. An argument of the create overrides the field of the template. Action create only.',
-        },
-        category: {
-          type: 'string',
-          description: 'The group of the task, the name of a category. An empty string means none. Action create only.',
-        },
-        workPath: {
-          type: 'string',
-          description:
-            'The folder the session of the task works in: the path or the name of a known path, or an absolute path. A relative path of the tools joins it, and a run call starts there. Absent means the workspace folder. Action create only.',
-        },
-        mode: { type: 'string', enum: ['new-session', 'session'], description: 'How the dispatch or the retry binds the session. Actions dispatch and retry.' },
-        sessionFileId: { type: 'string', description: 'The chat session file that takes the task. Session mode only.' },
-        message: { type: 'string', description: 'The message into the task session. Action send only.' },
-        amend: { type: 'boolean', description: 'True to change the open task of this chat. Action name only.' },
-        result: { type: 'string', description: 'The completion summary. Action complete only.' },
-        reason: { type: 'string', description: 'The reason of a fail or a cancel.' },
-        status: { type: 'string', description: 'The status filter. Action list only.' },
-        timeoutMs: { type: 'integer', description: 'The wait cap in milliseconds, 1000 to 600000. Action wait only.' },
-      },
-      required: ['action'],
-      additionalProperties: false,
-    },
+    ...TASK_TOOL_DEFINITION,
     run: async (args): Promise<AgentToolOutput> => {
       const action = args['action'];
       if (action === 'name') {
@@ -912,6 +809,9 @@ export function createTasksTool(deps: TaskToolDeps): AgentTool {
       }
       if (action === 'goals') {
         return runGoals(deps, args);
+      }
+      if (action === 'parent') {
+        return runParent(deps, args);
       }
       if (action === 'prove') {
         return runProve(deps, args);
@@ -941,6 +841,40 @@ export function createTasksTool(deps: TaskToolDeps): AgentTool {
         return runRetry(deps, args);
       }
       return runList(deps, args);
+    },
+  };
+}
+
+/**
+ * Builds the `tasks` tool for the MCP host: the definition of the chat agent over the same store
+ * and callbacks, for a caller that holds no chat. The host owns every record, the way the operator
+ * does, and it shows no permission card: the cards belong to the chat agent, whose dispatch,
+ * reopen, and retry ask them. The gate still reads each call, so a deny rule on the tool refuses
+ * the host. The `name` action serves a chat, so the host refuses it.
+ *
+ * @param deps The store and the callbacks of the engine. The host holds no chat, so the chat id of
+ * the deps reads as none.
+ * @param gate The permission gate of the worker core, for the deny rules.
+ * @param source The origin of the call, the MCP session id, or null when the call carries none.
+ */
+export function createHostTasksTool(deps: TaskToolDeps, gate: PermissionCheck, source: string | null): AgentTool {
+  // The wrapper checks the whole call, so the actions that ask on their own ask nothing more: the
+  // check of the deps never runs, and the dispatch reads as allowed.
+  const tool = createTasksTool({
+    ...deps,
+    source: source ?? '',
+    operator: true,
+    check: { check: async () => {} },
+    dispatchAllowed: () => true,
+  });
+  return {
+    ...tool,
+    run: async (args): Promise<AgentToolOutput> => {
+      if (args['action'] === 'name') {
+        throw new Error('Action name serves a chat session: it names the patch group of the chat that calls. The MCP host holds no chat.');
+      }
+      await gate.check('mcp', 'tasks', { kind: 'tool', name: 'tasks' }, 'tasks tool of the MCP host', source);
+      return tool.run(args);
     },
   };
 }

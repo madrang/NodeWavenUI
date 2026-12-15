@@ -1,5 +1,5 @@
 /**
- * The shared contract of the dispatchable task records. A task names one unit of multi-part work:
+ * The shared contract of the dispatchable task records. A task names one focused unit of work:
  * agents and the user create tasks, the user or an allowed agent dispatches one onto a chat
  * session, and the session agent completes it for review. The type, the transition table, and the
  * read guard live here, so the renderer, the main process, and the MCP host read one shape.
@@ -217,8 +217,9 @@ export interface TaskRecord {
    * restore, where the runtime chat id does not. Null on user origin and on a record of an earlier
    * shape. */
   readonly originSessionFileId: string | null;
-  /** The task this record was spawned from, when an agent created it as a child. Null at the top. */
-  readonly parentTaskId: string | null;
+  /** The record that groups this one as its child. Null at the top. The create sets the link, and
+   * an edit of the record moves the record under another parent or clears the link. */
+  parentTaskId: string | null;
   /** The task ids that must reach done before this task may run. */
   readonly blockedBy: readonly string[];
   status: TaskStatus;
@@ -462,7 +463,7 @@ export function taskActionsFor(task: TaskRecord, chatId: number | null): readonl
     actions.push('plan');
   }
   if (owns) {
-    actions.push('goals');
+    actions.push('goals', 'parent');
   }
   if (session && task.status === 'running') {
     actions.push('prove', 'ask', 'complete', 'fail');

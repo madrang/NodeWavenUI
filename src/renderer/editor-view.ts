@@ -66,16 +66,18 @@ function iconButton(label: string, title: string, icon: IconName): HTMLButtonEle
  * @param path The absolute path of the file.
  * @param separateTab True to open the file in its own tab instead of the shared editor tab.
  * @param deps The task store and the board opener, for the task-from-selection action. Optional.
+ * @returns True when the view opened. False when the file does not read, or reads as binary.
  */
 export async function openEditorView(
   path: string,
   separateTab: boolean,
   deps: EditorViewDeps | null = null,
-): Promise<void> {
+): Promise<boolean> {
   const text = await readTextFile(path);
-  if (typeof text !== 'string') {
+  // A NUL byte marks a binary file. Its bytes read as text carry no meaning in the editor.
+  if (typeof text !== 'string' || text.includes('\0')) {
     log.editorView.warning('the file "%s" could not be read. The editor view stays closed.', path);
-    return;
+    return false;
   }
   const workarea = getWorkarea();
   const viewId = separateTab ? `editor:${path}` : SHARED_VIEW_ID;
@@ -211,4 +213,5 @@ export async function openEditorView(
     },
   };
   workarea.register(viewId, view);
+  return true;
 }

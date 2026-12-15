@@ -1,10 +1,11 @@
 /**
  * Specs for the task payload readers of the core contract: an update that arrives with a damaged
- * checklist or priority names no change, so the store keeps its stored values.
+ * checklist or priority names no change, so the store keeps its stored values. A task tool call
+ * reads for the mcp principal alone.
  */
 
 import { expect } from 'chai';
-import { readTaskCreatePayload, readTaskUpdatePayload } from '../../dist/shared/core-api.js';
+import { readTaskCreatePayload, readTaskToolPayload, readTaskUpdatePayload } from '../../dist/shared/core-api.js';
 
 describe('the task update payload', () => {
   it('keeps the stored checklist and priority when the payload damages them', () => {
@@ -32,5 +33,39 @@ describe('the task update payload', () => {
     expect(readTaskUpdatePayload({ id: 'task-1', input: { maxAsks: 0 } })?.input).to.deep.equal({ maxAsks: 0 });
     expect(readTaskUpdatePayload({ id: 'task-1', input: { maxAsks: null } })?.input).to.deep.equal({ maxAsks: null });
     expect(readTaskUpdatePayload({ id: 'task-1', input: {} })?.input).to.deep.equal({});
+  });
+
+  it('reads the parent only when the payload names a record or a null', () => {
+    /** The parent of one update payload, and the change it names. An empty object names none. */
+    const cases: readonly { readonly parentTaskId?: unknown; readonly named: unknown }[] = [
+      { parentTaskId: 'parent-1', named: { parentTaskId: 'parent-1' } },
+      { parentTaskId: 'parent', named: { parentTaskId: 'parent' } },
+      { parentTaskId: '', named: { parentTaskId: '' } },
+      { parentTaskId: null, named: { parentTaskId: null } },
+      { parentTaskId: 7, named: {} },
+      { named: {} },
+    ];
+    for (const item of cases) {
+      const update = readTaskUpdatePayload({ id: 'task-1', input: { ...item } });
+      expect(update?.input).to.deep.equal(item.named);
+    }
+  });
+});
+
+describe('the task tool payload', () => {
+  it('reads a task tool call for the mcp principal alone', () => {
+    const args = { action: 'list' };
+    /** The payload of one `task.tool` request, and the call it reads. Null refuses the payload. */
+    const cases: readonly { readonly payload: unknown; readonly call: unknown }[] = [
+      { payload: { principal: 'mcp', args, source: 'session-1' }, call: { args, source: 'session-1' } },
+      { payload: { principal: 'mcp', args }, call: { args, source: null } },
+      { payload: { principal: 'mcp', args, source: '' }, call: { args, source: null } },
+      { payload: { principal: 'agent', args, source: 'session-1' }, call: null },
+      { payload: { principal: 'mcp', source: 'session-1' }, call: null },
+      { payload: { principal: 'mcp', args: 'list', source: 'session-1' }, call: null },
+    ];
+    for (const item of cases) {
+      expect(readTaskToolPayload(item.payload)).to.deep.equal(item.call);
+    }
   });
 });

@@ -119,6 +119,7 @@ export const CORE_REQUEST_CHANNELS = [
   'task.retry',
   'task.relink',
   'task.update',
+  'task.tool',
   'task.remove',
   'job.list',
   'job.create',
@@ -637,6 +638,10 @@ export interface CoreTaskUpdateInput {
   /** The folder the session of the task works in, as the create takes it. Absent keeps the stored
    * value, and an empty string clears it to the workspace directory. */
   readonly workPath?: string;
+  /** The parent record, as the create takes it: the id of the parent or the start of it. Absent
+   * keeps the stored value, and an empty string or null clears it. The store refuses a parent that
+   * names no record, and one that would make the record its own ancestor. */
+  readonly parentTaskId?: string | null;
 }
 
 /** The full task state of the core: every dispatchable record, the archived records, and the task
@@ -1369,6 +1374,16 @@ export function readTaskAnswerPayload(value: unknown): { readonly id: string; re
   return { id: value.id, answer: value.answer };
 }
 
+/** Reads the parent of one task update payload: a text names the parent record, and an empty text
+ * or a null clears the parent. Another shape names no change, like a damaged cap. */
+function readTaskParentUpdate(value: unknown): string | null | undefined {
+  if (typeof value === 'string') {
+    return value;
+  }
+  // A null is the one object that holds no value.
+  return typeof value === 'object' && !value ? null : undefined;
+}
+
 /**
  * Reads one `task.update` payload.
  *
@@ -1391,6 +1406,8 @@ export function readTaskUpdatePayload(
   const priority = typeof input.priority === 'number' ? readTaskPriority(input.priority) : undefined;
   // A checklist that arrives as no list names no change: only a list replaces the stored one.
   const goals = Array.isArray(input.goals) ? readTaskPlan(input.goals) : undefined;
+  // The parent rides only when the payload names a record or a null.
+  const parentTaskId = Object.hasOwn(input, 'parentTaskId') ? readTaskParentUpdate(input.parentTaskId) : undefined;
   const changes: CoreTaskUpdateInput = {
     ...(title ? { title } : {}),
     ...(typeof description === 'string' ? { description } : {}),
@@ -1398,12 +1415,33 @@ export function readTaskUpdatePayload(
     ...(status ? { status } : {}),
     ...(typeof priority === 'number' ? { priority } : {}),
     ...(goals ? { goals } : {}),
+    ...(typeof parentTaskId === 'string' || (typeof parentTaskId === 'object' && !parentTaskId) ? { parentTaskId } : {}),
     ...(typeof input.category === 'string' ? { category: input.category } : {}),
     // An empty work path clears it to the workspace directory, so the reader passes text only.
     ...(typeof input.workPath === 'string' ? { workPath: input.workPath } : {}),
     ...readTaskCaps(input),
   };
   return { id: value.id, input: changes };
+}
+
+/** One `task.tool` call: the arguments of one call of the `tasks` tool, and the origin its card names. */
+export interface CoreTaskToolCall {
+  readonly args: Record<string, unknown>;
+  readonly source: string | null;
+}
+
+/**
+ * Reads one `task.tool` payload. The channel runs the `tasks` tool for the MCP host alone, so the
+ * principal of the call reads as `mcp` or the call is invalid.
+ *
+ * @param value The payload of the request. It can have any type.
+ * @returns The call, or null on an invalid shape.
+ */
+export function readTaskToolPayload(value: unknown): CoreTaskToolCall | null {
+  if (!isRecord(value) || value.principal !== 'mcp' || !isRecord(value.args)) {
+    return null;
+  }
+  return { args: value.args, source: typeof value.source === 'string' && value.source ? value.source : null };
 }
 
 /**

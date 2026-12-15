@@ -9,6 +9,7 @@ import { renderMarkdown } from './text/render.js';
 import { currentLanguage, translateMessage } from './locale/index.js';
 import { buildTaskAskCard } from './chat-cards/render.js';
 import { attachPickList } from './pick-list/pick-list.js';
+import { nestTaskTree, taskBlockers, type RailState, type TaskTreeNode, type TaskTreeRow } from './rail-cards/card.js';
 import {
   TASK_MIN_TOKEN_CAP,
   TASK_MIN_TURN_CAP,
@@ -112,12 +113,85 @@ export interface BoardEditState {
 }
 
 /** The state groups of the board, in display order, with their dictionary keys. The review stands
- * alone, the live states follow, and every settled state closes the board. */
-const GROUPS: readonly { readonly labelKey: 'groupReview' | 'groupLive' | 'groupSettled'; readonly states: readonly string[] }[] = [
-  { labelKey: 'groupReview', states: ['review'] },
-  { labelKey: 'groupLive', states: TASK_STATUSES.filter((status) => taskIsLive(status) && status !== 'review') },
-  { labelKey: 'groupSettled', states: TASK_STATUSES.filter((status) => !taskIsLive(status)) },
+ * alone, the live states follow, and every settled state closes the board. A family of records
+ * lists in one group, the group of its most urgent member, which `familyState` names. */
+/** The state group of one record on the board. */
+type BoardGroup = {
+  readonly labelKey: 'groupReview' | 'groupLive' | 'groupSettled';
+  readonly familyState: RailState;
+};
+
+const GROUPS: readonly BoardGroup[] = [
+  { labelKey: 'groupReview', familyState: 'pending' },
+  { labelKey: 'groupLive', familyState: 'live' },
+  { labelKey: 'groupSettled', familyState: 'completed' },
 ];
+
+/** Reads the state of one record in the tree of the board: the review waits, every other live
+ * record lives, and a settled record settled. */
+function familyStateOf(status: TaskStatus): RailState {
+  if (status === 'review') {
+    return 'pending';
+  }
+  return taskIsLive(status) ? 'live' : 'completed';
+}
+
+/** Reads the blockers that still hold one record, each as its title and its status. The rail cards
+ * and the cards of the board read the same names. Empty when the record waits on none. */
+export function taskBlockerLabels(task: TaskRecord, records: readonly TaskRecord[]): string[] {
+  return taskBlockers(task, records, {
+    status: (status) => translateMessage('tasks', 'status', status),
+    missing: (id) => translateMessage('tasks', 'missingBlocker', { id }),
+  });
+}
+
+/** The blockers of one record as a card shows them: the name of each blocker, and the line that
+ * lists them. */
+interface BlockerLine {
+  readonly labels: string[];
+  readonly line: string;
+}
+
+/** Reads the blockers of one record as a card shows them, or null when it waits on none. */
+function blockerLine(task: TaskRecord, records: readonly TaskRecord[]): BlockerLine | null {
+  const labels = taskBlockerLabels(task, records);
+  if (labels.length === 0) {
+    return null;
+  }
+  return { labels, line: translateMessage('tasks', 'blockedByLine', { tasks: labels.join(', ') }) };
+}
+
+/** The record of one card of the board with its place in the tree of the records: the records the
+ * titles of the blockers read from, and the depth of the card under its parent. */
+interface BoardTree {
+  readonly records: readonly TaskRecord[];
+  readonly depth: number;
+}
+
+/** Orders the records of the board as trees: the newest record first, the way the store lists
+ * them, so a family keeps the place of the member that leads it. */
+function newestFirst(left: { readonly sortTime: number }, right: { readonly sortTime: number }): number {
+  return right.sortTime - left.sortTime;
+}
+
+/** One record of the board with the fields the tree of the records reads. */
+interface BoardRow extends TaskTreeRow {
+  readonly task: TaskRecord;
+}
+
+/** Nests one list of records as the trees of the board. */
+function nestRecords(records: readonly TaskRecord[]): TaskTreeNode<BoardRow>[] {
+  return nestTaskTree(
+    records.map((task) => ({
+      task,
+      id: task.id,
+      parentTaskId: task.parentTaskId,
+      sortTime: Date.parse(task.createdAt),
+      state: familyStateOf(task.status),
+    })),
+    newestFirst,
+  );
+}
 
 /** Reads one cap field of the board: a whole number above zero, or null for an empty or invalid field. */
 export function readCapInput(value: string): number | null {
@@ -638,13 +712,18 @@ function disclosure(id: string, edit: BoardEditState): HTMLDetailsElement {
 /** Builds one card of the board. A card is a disclosure that sits collapsed: its head is the
  * summary, and its body holds the record and its actions. A card in its edit state is an article
  * that shows the form alone in its body, and its status badge becomes the status select. */
-function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState): HTMLElement {
+function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState, tree: BoardTree): HTMLElement {
   const editing = edit.editingId === task.id;
   // The card of the edit form is an article with a plain head: a click on the status select of
   // that head would toggle a summary.
   const card: HTMLElement = editing ? document.createElement('article') : disclosure(task.id, edit);
   card.className = `task-board-card ${task.status}`;
   card.dataset.taskId = task.id;
+  // A child card sits under the card of its parent, one depth deeper.
+  if (tree.depth > 0) {
+    card.classList.add('child');
+    card.style.setProperty('--task-depth', String(tree.depth));
+  }
   const head = document.createElement(editing ? 'div' : 'summary');
   head.className = 'task-board-card-head';
   const body = document.createElement('div');
@@ -689,6 +768,19 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
     priority.textContent = translateMessage('tasks', 'priorityShort', { priority: String(task.priority) });
     head.append(priority);
   }
+  // A record that waits on its blockers says so in its head, so a collapsed card names the wait.
+  // The tip of the mark names the blockers.
+  const blockers = blockerLine(task, tree.records);
+  if (blockers) {
+    const mark = document.createElement('span');
+    mark.className = 'task-board-waits';
+    mark.textContent =
+      blockers.labels.length === 1 ?
+        translateMessage('tasks', 'waitsForOne') :
+        translateMessage('tasks', 'waitsForCount', { count: String(blockers.labels.length) });
+    mark.title = blockers.line;
+    head.append(mark);
+  }
   if (waits) {
     const line = document.createElement('p');
     line.className = 'task-board-note';
@@ -698,6 +790,12 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
   if (editing) {
     body.append(buildEditForm(task, edit, deps.knownPaths));
     return card;
+  }
+  if (blockers) {
+    const line = document.createElement('p');
+    line.className = 'task-board-blockers';
+    line.textContent = blockers.line;
+    body.append(line);
   }
   if (task.description) {
     const description = document.createElement('div');
@@ -877,20 +975,28 @@ function buildCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState):
   return card;
 }
 
+/** Reads the place of one card of the board in the tree of the records. */
+function treeOf(records: readonly TaskRecord[], node: { readonly depth: number }): BoardTree {
+  return { records, depth: node.depth };
+}
+
 /**
  * Builds the state group sections of the board over the current records: one section per group
- * that holds members, and the empty note alone when no task exists.
+ * that holds members, and the empty note alone when no task exists. The records list as trees: a
+ * family stays one block, each child sits under its parent, and the family lists in the group of
+ * its most urgent member. The heading of a group counts its families.
  *
  * @param deps The store, the dispatch and session callbacks, and the return action.
  * @param edit The edit state of the board, shared with the view that mounts the sections.
  * @returns The sections of one board render.
  */
 export function buildBoardSections(deps: TaskBoardDeps, edit: BoardEditState): HTMLElement[] {
-  const records = deps.store.list();
-  const sections: HTMLElement[] = [];
   const shown = (task: TaskRecord): boolean => !edit.categoryFilter || task.category === edit.categoryFilter;
+  const records = deps.store.list().filter(shown);
+  const nodes = nestRecords(records);
+  const sections: HTMLElement[] = [];
   for (const group of GROUPS) {
-    const members = records.filter((task) => group.states.includes(task.status) && shown(task));
+    const members = nodes.filter((node) => node.familyState === group.familyState);
     if (members.length === 0) {
       continue;
     }
@@ -899,11 +1005,11 @@ export function buildBoardSections(deps: TaskBoardDeps, edit: BoardEditState): H
     const head = document.createElement('h2');
     head.textContent = translateMessage('tasks', 'groupHeading', {
       label: translateMessage('tasks', group.labelKey),
-      count: String(members.length),
+      count: String(members.filter((node) => node.depth === 0).length),
     });
     section.append(head);
-    for (const task of members) {
-      section.append(buildCard(deps, task, edit));
+    for (const node of members) {
+      section.append(buildCard(deps, node.row.task, edit, treeOf(records, node)));
     }
     sections.push(section);
   }
@@ -918,8 +1024,8 @@ export function buildBoardSections(deps: TaskBoardDeps, edit: BoardEditState): H
       count: String(archived.length),
     });
     section.append(head);
-    for (const task of archived) {
-      section.append(buildArchivedCard(deps, task, edit));
+    for (const node of nestRecords(archived)) {
+      section.append(buildArchivedCard(deps, node.row.task, edit, treeOf(archived, node)));
     }
     sections.push(section);
   }
@@ -935,9 +1041,13 @@ export function buildBoardSections(deps: TaskBoardDeps, edit: BoardEditState): H
 /** Builds the card of one archived record, a disclosure like a live card: its head holds its state
  * and its title, and its body holds its result and the controls that bring it back or remove it
  * for good. */
-function buildArchivedCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState): HTMLElement {
+function buildArchivedCard(deps: TaskBoardDeps, task: TaskRecord, edit: BoardEditState, tree: BoardTree): HTMLElement {
   const card = disclosure(task.id, edit);
   card.className = `task-board-card ${task.status}`;
+  if (tree.depth > 0) {
+    card.classList.add('child');
+    card.style.setProperty('--task-depth', String(tree.depth));
+  }
   const head = document.createElement('summary');
   head.className = 'task-board-card-head';
   const body = document.createElement('div');

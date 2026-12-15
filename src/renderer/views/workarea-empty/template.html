@@ -1,0 +1,21 @@
+<!-- The background of the center workspace while no view stays open: the drop zone over the status
+     of the providers and the MCP tools. The view module mounts this into #workarea-empty. -->
+<div class="workarea-empty">
+  <div class="workarea-drop">
+    <span class="workarea-drop-icon" data-icon="workspace"></span>
+    <span class="workarea-drop-title">${workarea.empty}</span>
+    <span class="workarea-drop-hint">${workarea.dropHint}</span>
+    <span class="workarea-drop-active">${workarea.dropActive}</span>
+  </div>
+  <div class="workarea-status">
+    <section class="workarea-status-group">
+      <h2 class="workarea-status-heading">${workarea.providers}</h2>
+      <ul class="workarea-status-list" data-status-list="providers"></ul>
+    </section>
+    <section class="workarea-status-group">
+      <h2 class="workarea-status-heading">${workarea.tools}</h2>
+      <ul class="workarea-status-list" data-status-list="tools"></ul>
+    </section>
+  </div>
+  <p class="workarea-drop-note" hidden></p>
+</div>

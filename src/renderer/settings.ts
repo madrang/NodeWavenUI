@@ -257,6 +257,11 @@ export class SettingsView {
     return this.providerRegistry;
   }
 
+  /** The configured MCP endpoints, disabled ones included. */
+  get mcpEndpointRecord(): McpEndpoints {
+    return this.mcpEndpoints;
+  }
+
   private readonly pathRuleListeners = new Set<() => void>();
 
   /** The known paths the file tools check every access against. */
@@ -1945,6 +1950,14 @@ export class SettingsView {
       pills.push(buildProviderPill('Usage …', 'The allowance of the account was not read yet.', ''));
     }
     holder.replaceChildren(...statePills, ...pills);
+  }
+
+  /** The pills of one account for a surface outside the settings cards: the state of the breaker
+   * of the account, then one pill per usage window. */
+  providerPills(account: ProviderAccount): readonly HTMLElement[] {
+    const holder = document.createElement('span');
+    this.fillProviderPills(holder, account);
+    return Array.from(holder.children) as HTMLElement[];
   }
 
   /** Builds the cycle settings of one account whose endpoint reports an allowance: the task reserve,

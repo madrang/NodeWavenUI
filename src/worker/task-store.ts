@@ -271,6 +271,21 @@ export class TaskStore {
     return matches.length === 1 ? (matches[0] ?? null) : null;
   }
 
+  /** True when one record is another, or sits under it in the links of the parents. The walk stops
+   * when a link names no record or a loop repeats one, so damaged links end it. */
+  private descendsFrom(id: string, ancestorId: string): boolean {
+    const seen = new Set<string>();
+    let current: TaskRecord | null = this.records.get(id) ?? null;
+    while (current && !seen.has(current.id)) {
+      if (current.id === ancestorId) {
+        return true;
+      }
+      seen.add(current.id);
+      current = current.parentTaskId ? (this.records.get(current.parentTaskId) ?? null) : null;
+    }
+    return false;
+  }
+
   /** True when every blockedBy task of one record reached done. A missing reference blocks. */
   ready(record: TaskRecord): boolean {
     return record.blockedBy.every((id) => this.records.get(id)?.status === 'done');
@@ -843,11 +858,13 @@ export class TaskStore {
    * status input is the hand override of the user edit: it accepts every status, outside the
    * transition table, and settles or revives the record fields to match. A hand override that
    * moves a live record to review or a terminal state reaches the settle listeners, like the
-   * review buttons do.
+   * review buttons do. The parent input names the new parent by its id or by the start of it, and
+   * an empty text or a null clears it.
    *
    * @param id The record id.
    * @param input The fields to change. A title must stay non-empty.
-   * @returns The record, or null when it is absent or the new title is empty.
+   * @returns The record, or null when it is absent, the new title is empty, the work path refuses,
+   * or the parent names no record or would close a loop in the links.
    */
   async update(id: string, input: TaskUpdateInput): Promise<TaskRecord | null> {
     const record = this.records.get(id);
@@ -860,10 +877,21 @@ export class TaskStore {
     if (title.length === 0) {
       return null;
     }
+    // The parent resolves before any field changes too. A parent that names no record refuses the
+    // call, and so does one that is the record itself or sits under it: the link would close a loop.
+    let parent = record.parentTaskId;
+    if (Object.hasOwn(input, 'parentTaskId')) {
+      const named = input.parentTaskId ? this.resolve(input.parentTaskId) : null;
+      if (input.parentTaskId && (!named || this.descendsFrom(named.id, record.id))) {
+        return null;
+      }
+      parent = named?.id ?? null;
+    }
     record.title = title;
     record.description = description;
     record.goal = goal;
     record.workPath = workPath;
+    record.parentTaskId = parent;
     // A cap the input names replaces the stored one, and null clears it. An ask limit the input
     // leaves out keeps the stored one, like the other caps.
     for (const key of ['maxTokens', 'maxTurns', 'timeoutMs', 'maxAsks'] as const) {

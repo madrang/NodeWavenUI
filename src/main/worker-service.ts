@@ -220,8 +220,9 @@ export function coreRequest(channel: string, payload: unknown): Promise<unknown>
   const request: CoreRequest = { id: nextRequestId, channel, payload };
   nextRequestId += 1;
   return new Promise((resolve, reject) => {
-    // A permission check waits for a user answer on a card, so it carries no timeout.
-    const timeout = channel.startsWith('permission.') ?
+    // A permission check waits for a user answer on a card, so it carries no timeout. The wait
+    // action of the tasks tool sleeps by design, so its channel carries none either.
+    const timeout = channel.startsWith('permission.') || channel === 'task.tool' ?
       undefined :
       setTimeout(() => {
         const entry = pending.get(request.id);

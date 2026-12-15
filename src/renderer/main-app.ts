@@ -34,6 +34,7 @@ import { TaskStore } from './task-store.js';
 import { JobStore } from './job-store.js';
 import type { TaskBoardDeps } from './task-board.js';
 import { openTaskBoardView } from './views/task-board/view.js';
+import { startWorkareaEmptyView, type WorkareaEmpty } from './views/workarea-empty/view.js';
 import { openEditorView } from './editor-view.js';
 import { openPatchReviewView } from './patch-review.js';
 import { PermissionRequestElement, type PermissionResolveDetail } from './permission-request-element.js';
@@ -132,6 +133,8 @@ export class MainApp implements McpSessionSink {
   private promptSources: readonly SystemPromptSetup[];
   /** The settings pane of the center workspace. It owns the settings state of the workspace. */
   private readonly settingsView: SettingsView;
+  /** The background of the center workspace: the drop zone and the status of the providers and the MCP tools. */
+  private workareaEmpty: WorkareaEmpty | null = null;
   /** The chats of the workspace, owned by the engine of the worker core. */
   private readonly chats: ChatClient;
   /** The one MCP host tab, which logs every host session. It belongs to this page alone: it never
@@ -230,6 +233,8 @@ export class MainApp implements McpSessionSink {
       {
         onRegistryChange: () => {
           this.renderChatStatus();
+          // The provider rows of the background follow the accounts of the registry.
+          this.workareaEmpty?.render();
         },
         listAgentTools: () => this.agentTools,
         workspacePath: this.workspacePath,
@@ -312,11 +317,7 @@ export class MainApp implements McpSessionSink {
       // The right click of a draft in the rail dispatches through the callbacks of the board.
       ...this.taskSessionDeps(),
       openFile: (path, separateTab) => {
-        void openEditorView(
-          path,
-          separateTab,
-          this.taskStore ? { store: this.taskStore, openBoard: (id) => this.openTaskBoard(id) } : null,
-        );
+        void this.openEditor(path, separateTab);
       },
       knownPaths: () => this.settingsView.pathRules,
     });
@@ -325,6 +326,15 @@ export class MainApp implements McpSessionSink {
     this.rail.refreshFiles();
     this.settingsView.onPathRulesChange(() => {
       this.rail?.refreshFiles();
+    });
+    // The background of the center workspace reads what the settings view loaded: the accounts
+    // with the pills of their cards, and the MCP endpoints with their live state.
+    this.workareaEmpty = startWorkareaEmptyView({
+      accounts: () => this.settingsView.registry.accounts,
+      providerPills: (account) => this.settingsView.providerPills(account),
+      mcpEndpoints: () => this.settingsView.mcpEndpointRecord.endpoints,
+      mcpClients: this.mcpClients,
+      openFile: (path, separateTab) => this.openEditor(path, separateTab),
     });
     requireElement<HTMLButtonElement>('#app-close').addEventListener('click', () => {
       void closeWindow();
@@ -867,6 +877,16 @@ export class MainApp implements McpSessionSink {
       sessions: () =>
         this.chats.list().map((chat) => ({ fileId: chat.fileId, title: chat.title })),
     };
+  }
+
+  /** Opens one file in the editor view of the center workspace, with the task action of its bar.
+   * Answers false when the file did not open. */
+  private openEditor(path: string, separateTab: boolean): Promise<boolean> {
+    return openEditorView(
+      path,
+      separateTab,
+      this.taskStore ? { store: this.taskStore, openBoard: (id) => this.openTaskBoard(id) } : null,
+    );
   }
 
   /** Opens the task board in the center workspace. A focus id opens that record in its edit form. */

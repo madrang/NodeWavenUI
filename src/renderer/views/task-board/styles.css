@@ -278,6 +278,25 @@
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 
+/* A child card sits under the card of its parent: it indents by its depth, and a rule at its left
+   marks the family. The script sets the depth on the card. */
+.task-board-card.child {
+  margin-left: calc(var(--task-depth, 0) * 16px);
+  box-shadow: inset 2px 0 0 var(--border);
+}
+
+/* The mark of a record that waits on its blockers, beside its status: a collapsed card names the
+   wait, and the tip of the mark names the blockers. */
+.task-board-waits {
+  color: var(--warning, var(--chart-3));
+  font-size: 11px;
+}
+
+/* The blockers of one card: the line names each record it waits for, with the status of each. */
+.task-board-card .task-board-blockers {
+  color: var(--warning, var(--chart-3));
+}
+
 .task-board-card-head {
   display: flex;
   align-items: baseline;

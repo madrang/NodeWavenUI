@@ -1,7 +1,9 @@
 /**
  * Specs for the tasks tool: the wait action wakes on a record change, so a settle answers at once
  * and a change elsewhere holds the wait, the list action prints short ids that the other actions
- * resolve, and the list action narrows the rows to the children of one parent.
+ * resolve, and the list action narrows the rows to the children of one parent. The flavor of the
+ * MCP host serves the same definition with no permission card, because the cards belong to the
+ * chat agent.
  */
 
 import { expect } from 'chai';
@@ -10,7 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskStore, type TaskCreateInput } from '../../dist/worker/task-store.js';
 import { TaskTemplateStore } from '../../dist/worker/task-templates.js';
-import { createTasksTool, type TaskToolDeps } from '../../dist/worker/task-tools.js';
+import type { PermissionCheck } from '../../dist/worker/agent-tools.js';
+import { createHostTasksTool, createTasksTool, type TaskToolDeps } from '../../dist/worker/task-tools.js';
+import { decidePermission, type PermissionRule } from '../../dist/shared/permissions.js';
+import { TASK_TOOL_DEFINITION } from '../../dist/shared/task-tool.js';
 import type { TaskRecord } from '../../dist/shared/tasks.js';
 
 /** One draft of the specs: a record of the agent of chat 7, with no brief and no goal. */
@@ -111,6 +116,7 @@ describe('the tasks tool', () => {
     const list = await tool.run({ action: 'list', parentTaskId: parent.id });
     expect(list.text.split('\n')).to.have.lengthOf(1);
     expect(list.text).to.contain('Child');
+    expect(list.text).to.contain(`parent ${parent.id.slice(0, 8)}`);
   });
 
   it('lets only the session that runs a task write its plan', async () => {
@@ -524,9 +530,9 @@ describe('the tasks tool', () => {
   it('lists the record actions each chat holds, as the read answers', async () => {
     const task = (await store.create(draft('Sort the files')))!;
     const tool = createTasksTool(deps);
-    // A draft of chat 7, its origin: it reads, waits, dispatches, sends, cancels, and writes the checklist.
+    // A draft of chat 7, its origin: it reads, waits, dispatches, sends, cancels, and writes the checklist and the parent link.
     expect((await tool.run({ action: 'read', id: task.id })).text).to.contain(
-      'actions (this chat): read, wait, dispatch, send, cancel, goals',
+      'actions (this chat): read, wait, dispatch, send, cancel, goals, parent',
     );
     // Another chat only reads and waits.
     const other = createTasksTool({ ...deps, chatId: 8 });
@@ -535,12 +541,279 @@ describe('the tasks tool', () => {
     await store.dispatch(task.id, 'new-session', null);
     await store.bindSession(task.id, 7, 'session-7');
     expect((await tool.run({ action: 'read', id: task.id })).text).to.contain(
-      'actions (this chat): read, wait, send, cancel, plan, goals, prove, ask, complete, fail',
+      'actions (this chat): read, wait, send, cancel, plan, goals, parent, prove, ask, complete, fail',
     );
     // A failed record reopens and retries for the chat that owns it, and its plan no longer changes.
     await store.fail(task.id, 'Broke.');
     expect((await tool.run({ action: 'read', id: task.id })).text).to.contain(
-      'actions (this chat): read, wait, send, reopen, retry, goals',
+      'actions (this chat): read, wait, send, reopen, retry, goals, parent',
     );
+  });
+
+  it('sets the parent of a task from its session or its origin chat, and refuses the other chats and a bad link', async () => {
+    const tool = createTasksTool(deps);
+    const parent = (await store.create(draft('Parent')))!;
+    const child = (await store.create(draft('Child')))!;
+    const grandchild = (await store.create(draft('Grandchild', child.id)))!;
+    /** Reads the refusal of one call, or an empty text when the call runs. */
+    const refusal = async (call: Record<string, unknown>): Promise<string> => {
+      try {
+        await tool.run(call);
+        return '';
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    // The short id of the list output names the parent, the record keeps the full id, and the read names the link.
+    const linked = await tool.run({ action: 'parent', id: child.id.slice(0, 8), parentTaskId: parent.id.slice(0, 8) });
+    expect(linked.text).to.contain(`now sits under the parent ${parent.id}.`);
+    expect(store.get(child.id)?.parentTaskId).to.equal(parent.id);
+    expect((await tool.run({ action: 'read', id: child.id })).text).to.contain(`parent: ${parent.id.slice(0, 8)}`);
+    // A link that closes a loop refuses: the record under itself, or under its own child.
+    expect(await refusal({ action: 'parent', id: parent.id, parentTaskId: grandchild.id })).to.contain(
+      'cannot sit under itself or under one of its own children',
+    );
+    // A parent that matches no record refuses too, and the link stays whole.
+    expect(await refusal({ action: 'parent', id: child.id, parentTaskId: 'no-such-parent' })).to.contain('matches no record');
+    expect(store.get(child.id)?.parentTaskId).to.equal(parent.id);
+    // A call that names no argument changes nothing, so a missing argument never clears a link.
+    expect(await refusal({ action: 'parent', id: child.id })).to.contain('The argument "parentTaskId" needs');
+    expect(store.get(child.id)?.parentTaskId).to.equal(parent.id);
+    // An argument of another shape than a text or a null refuses: a number, a boolean, a list,
+    // and an object never clear a link.
+    for (const value of [7, false, {}, []]) {
+      expect(await refusal({ action: 'parent', id: child.id, parentTaskId: value }), JSON.stringify(value)).to.contain(
+        'The argument "parentTaskId" needs',
+      );
+      expect(store.get(child.id)?.parentTaskId).to.equal(parent.id);
+    }
+    // An empty text clears the link, and so does a null: the clear an agent of the MCP host sends.
+    for (const value of ['', null]) {
+      await tool.run({ action: 'parent', id: child.id, parentTaskId: parent.id });
+      const cleared = await tool.run({ action: 'parent', id: child.id, parentTaskId: value });
+      expect(cleared.text, JSON.stringify(value)).to.contain('sits under no parent');
+      expect(store.get(child.id)?.parentTaskId).to.equal(null);
+    }
+    // A chat that neither runs the task nor caused it sets no parent.
+    let message = '';
+    try {
+      await createTasksTool({ ...deps, chatId: 8 }).run({ action: 'parent', id: child.id, parentTaskId: parent.id });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).to.contain('may not set the parent');
+    expect(store.get(child.id)?.parentTaskId).to.equal(null);
+  });
+});
+
+/** One check the gate of the host specs received. */
+interface HostCheck {
+  readonly principal: string;
+  readonly action: string;
+  readonly tool: string;
+  readonly source: string | null | undefined;
+  readonly preauthorized: boolean | undefined;
+}
+
+describe('the tasks tool of the MCP host', () => {
+  let root: string;
+  let store: TaskStore;
+  let templates: TaskTemplateStore;
+  /** The checks the gate received. */
+  let checks: HostCheck[];
+  /** The permission rules the gate reads. */
+  let rules: PermissionRule[];
+  /** The decisions of the pipeline that ended on a card. The host shows none. */
+  let cards: number;
+  /** The checks that reached the deps of a chat. The host asks nothing there. */
+  let chatChecks: number;
+
+  beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), 'nvhosttask-'));
+    store = new TaskStore(root);
+    await store.load();
+    templates = new TaskTemplateStore(root);
+    await templates.load();
+    checks = [];
+    rules = [];
+    cards = 0;
+    chatChecks = 0;
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /** The gate of the worker core as the specs see it: every check lands in the list, the decision
+   * pipeline of the permissions decides it, and a card counts and refuses, because no user sits at
+   * the gate of the specs. */
+  function gate(): PermissionCheck {
+    return {
+      check: async (principal, action, target, _detail, source, preauthorized) => {
+        const tool = target.kind === 'tool' ? target.name : target.kind;
+        checks.push({ principal, action, tool, source, preauthorized });
+        const decision = decidePermission(principal, action, target, rules, preauthorized);
+        if (decision === 'deny') {
+          throw new Error(`Permission denied: "${principal}" may not run "${action}" on tool ${tool}.`);
+        }
+        if (decision === 'ask') {
+          cards += 1;
+          throw new Error('The gate of the specs shows no card.');
+        }
+      },
+    };
+  }
+
+  /** The host tool over the deps of chat 7, a chat that owns no record until a test makes one. */
+  function host(source: string | null = 'mcp-session-1') {
+    return createHostTasksTool(
+      {
+        store,
+        templates,
+        dispatch: async () => 'dispatched',
+        retry: async () => 'retried',
+        send: async () => 'sent',
+        setTaskName: async () => 'named',
+        verifyEvidence: (_task, evidence) => ({ verified: evidence, refused: [] }),
+        readEntries: () => null,
+        chatId: 7,
+        sessionFileId: 'spec-session',
+        check: {
+          check: async () => {
+            chatChecks += 1;
+          },
+        },
+        dispatchAllowed: () => false,
+        source: 'chat-agent:7',
+      },
+      gate(),
+      source,
+    );
+  }
+
+  /** Reads the refusal of one call, or an empty text when the call runs. */
+  async function refusal(call: Record<string, unknown>): Promise<string> {
+    try {
+      await host().run(call);
+      return '';
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  it('serves the definition the chat agent serves', () => {
+    const deps: TaskToolDeps = {
+      store,
+      templates,
+      dispatch: async () => '',
+      retry: async () => '',
+      send: async () => '',
+      setTaskName: async () => '',
+      verifyEvidence: (_task, evidence) => ({ verified: evidence, refused: [] }),
+      readEntries: () => null,
+      chatId: 7,
+      sessionFileId: 'spec-session',
+      check: { check: async () => {} },
+      dispatchAllowed: () => false,
+      source: 'spec',
+    };
+    for (const tool of [createTasksTool(deps), host()]) {
+      expect(tool.name).to.equal(TASK_TOOL_DEFINITION.name);
+      expect(tool.description).to.equal(TASK_TOOL_DEFINITION.description);
+      expect(tool.inputSchema).to.equal(TASK_TOOL_DEFINITION.inputSchema);
+    }
+  });
+
+  it('runs every action with no card, and a deny rule on the tool refuses the host', async () => {
+    const properties = TASK_TOOL_DEFINITION.inputSchema['properties'] as Record<string, { readonly enum?: readonly string[] }>;
+    const actions = properties['action']?.enum ?? [];
+    expect(actions.length).to.be.greaterThan(0);
+    /** The calls of the walk, each on a record that does not exist: every action of the schema,
+     * the transcript read, and an action the schema does not name. */
+    const calls: readonly Record<string, unknown>[] = [
+      ...actions.map((action) => ({ action, id: 'missing' })),
+      { action: 'read', id: 'missing', part: 'entries' },
+      { action: 'no-such-action', id: 'missing' },
+    ];
+    /** The rules of the workspace, and whether the host tool runs under them. */
+    const cases: readonly { readonly rules: readonly PermissionRule[]; readonly runs: boolean }[] = [
+      { rules: [], runs: true },
+      {
+        rules: [{ id: 'allow-host-tasks', enabled: true, principal: 'mcp', resource: 'tool', actions: ['tasks'], effect: 'allow' }],
+        runs: true,
+      },
+      {
+        rules: [{ id: 'deny-host-tasks', enabled: true, principal: 'mcp', resource: 'tool', actions: ['tasks'], effect: 'deny' }],
+        runs: false,
+      },
+    ];
+    for (const item of cases) {
+      rules = [...item.rules];
+      for (const call of calls) {
+        checks = [];
+        const count = store.list().length;
+        const message = await refusal(call);
+        const action = String(call['action']);
+        // The name action serves a chat, so the host refuses it before the gate.
+        if (action === 'name') {
+          expect(message).to.contain('The MCP host holds no chat');
+          expect(checks).to.have.length(0);
+        } else if (item.runs) {
+          // Each call reaches the gate once, and the pipeline of the permissions asks nothing from the host.
+          expect(checks, `the checks of ${action}`).to.have.length(1);
+          expect(checks[0]).to.include({ principal: 'mcp', action: 'tasks', tool: 'tasks', source: 'mcp-session-1' });
+          expect(checks[0]?.preauthorized).to.equal(undefined);
+        } else {
+          expect(message, `the refusal of ${action}`).to.contain('Permission denied');
+        }
+        expect(chatChecks).to.equal(0);
+        expect(store.list().length).to.equal(count);
+      }
+    }
+    // The cards belong to the chat agent: the pipeline of the host ended on none.
+    expect(cards).to.equal(0);
+  });
+
+  it('owns every record with no card, and the proof of a goal still needs the evidence the engine verifies', async () => {
+    const parent = (await store.create(draft('Review the findings')))!;
+    const child = (await store.create(draft('One finding')))!;
+    const tool = host();
+    // The host holds no chat and needs no approval: the parent link, the checklist, and a record of
+    // its own that names no origin chat.
+    const linked = await tool.run({ action: 'parent', id: child.id, parentTaskId: parent.id });
+    expect(linked.text).to.contain(`now sits under the parent ${parent.id}.`);
+    expect((await tool.run({ action: 'goals', id: child.id, goals: ['One finding stands alone'] })).text).to.contain(
+      'holds 1 goals',
+    );
+    const created = await tool.run({ action: 'create', title: 'Second finding', parentTaskId: parent.id });
+    const ownId = /Task ([0-9a-f-]{36}) created/.exec(created.text)?.[1];
+    expect(store.list().find((task) => task.title === 'Second finding')).to.include({
+      parentTaskId: parent.id,
+      origin: 'agent',
+      originChatId: null,
+    });
+    expect(checks).to.have.length(3);
+    expect(cards).to.equal(0);
+    // The read of a record names every action of the record: the ones of a session and an owner,
+    // on a record the host created and on a record of a chat.
+    expect((await tool.run({ action: 'read', id: ownId ?? '' })).text).to.contain(
+      'actions: read, wait, dispatch, send, cancel, plan, goals, parent',
+    );
+    expect((await tool.run({ action: 'read', id: child.id })).text).to.contain(
+      'actions: read, wait, dispatch, send, cancel, plan, goals, parent',
+    );
+    await store.dispatch(child.id, 'new-session', null);
+    await store.bindSession(child.id, 9, 'session-9');
+    expect((await tool.run({ action: 'read', id: child.id })).text).to.contain('plan, goals, parent, prove, ask, complete, fail');
+    // The host owns the record, but the checklist still holds the completion back until a proof the
+    // engine verifies meets the goal.
+    expect(await refusal({ action: 'complete', id: child.id, result: 'Done' })).to.contain('keeps 1 open goals');
+    const plan = await tool.run({ action: 'plan', id: child.id, steps: ['Read the code'] });
+    expect(plan.text).to.contain('holds 1 steps');
+    const proved = await tool.run({ action: 'prove', id: child.id, goal: 1, proof: [{ kind: 'command', command: 'npm test' }] });
+    expect(proved.text).to.contain('Goal 1 of task');
+    expect((await tool.run({ action: 'complete', id: child.id, result: 'Done' })).text).to.contain('waits for the user review');
+    expect(chatChecks).to.equal(0);
+    expect(cards).to.equal(0);
   });
 });

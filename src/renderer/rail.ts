@@ -28,12 +28,13 @@ import { isAbsolutePath, workspacePathSegments } from '../shared/workspace.js';
 import { createAccessIndicator, createIcon, fileIconKind, type IconName } from './icons.js';
 import { translateMessage } from './locale/index.js';
 import type { JobStore } from './job-store.js';
-import { jobLatestRecord, jobScheduleLabel, type TaskBoardDeps } from './task-board.js';
+import { jobLatestRecord, jobScheduleLabel, taskBlockerLabels, type TaskBoardDeps } from './task-board.js';
 import type { TaskStore } from './task-store.js';
 import {
   approvalTone,
   buildRailCard,
   buildRailGroup,
+  nestTaskTree,
   patchTone,
   railTime,
   railTimeTitle,
@@ -268,14 +269,15 @@ const TASK_GROUPS: readonly {
 ];
 
 /** Reads the origin line of one task card: the user, the agent of a top record, or the child of
- * another record, with the short id of its parent. A child record always comes from an agent, so
- * the line names its parent alone. */
-function taskOrigin(task: TaskRecord): string {
+ * another record, named by the title of its parent. A child record always comes from an agent, so
+ * the line names its parent alone. A parent that left the store reads by the short id. */
+function taskOrigin(task: TaskRecord, records: readonly TaskRecord[]): string {
   if (task.origin === 'user') {
     return translateMessage('tasks', 'originUser');
   }
   if (task.parentTaskId) {
-    return translateMessage('tasks', 'originChild', { id: task.parentTaskId.slice(0, 8) });
+    const parent = records.find((record) => record.id === task.parentTaskId)?.title ?? task.parentTaskId.slice(0, 8);
+    return translateMessage('tasks', 'originChild', { parent });
   }
   return translateMessage('tasks', 'originAgent');
 }
@@ -305,9 +307,10 @@ function taskChips(task: TaskRecord): RailChip[] {
 }
 
 /** Reads one task record as a row, for the events tab and the tasks panel. The time reads the
- * settle, else the dispatch, else the create. */
-function taskEvent(task: TaskRecord): RailEvent {
+ * settle, else the dispatch, else the create. A record that waits on its blockers names each one. */
+function taskEvent(task: TaskRecord, records: readonly TaskRecord[]): RailEvent {
   const stamp = task.settledAt ?? task.dispatchedAt ?? task.createdAt;
+  const blockers = taskBlockerLabels(task, records);
   return {
     id: task.id,
     kind: 'task',
@@ -316,8 +319,11 @@ function taskEvent(task: TaskRecord): RailEvent {
       tip: tipOf(task.title, translateMessage('tasks', 'railRowTitle')),
       time: railTime(stamp),
       timeTitle: railTimeTitle(stamp),
-      origin: taskOrigin(task),
+      origin: taskOrigin(task, records),
       chips: taskChips(task),
+      ...(blockers.length > 0 ?
+        { blockers: { label: translateMessage('tasks', 'blockersLabel'), names: blockers } } :
+        {}),
     },
     sortTime: Date.parse(stamp) || 0,
     state: taskState(task.status),
@@ -497,7 +503,8 @@ export class AppRail {
     if (!store) {
       return [];
     }
-    return store.list().map((task) => ({ task, event: taskEvent(task) }));
+    const records = store.list();
+    return records.map((task) => ({ task, event: taskEvent(task, records) }));
   }
 
   /** Handles one icon click: switches the section, or minimizes the rail when the section is open. */
@@ -642,30 +649,42 @@ export class AppRail {
     this.eventCount.textContent = translateMessage('rail', 'pendingCount', { count: String(pendingCount) });
   }
 
-  /** Renders the tasks panel in three groups, in the order of the feed: the records that wait for
-   * the user, oldest first, then the live records, then the settles, newest first. Every card
-   * opens the task board on its record. The right click of a draft cancels it or dispatches it,
-   * and the right click of a settle offers its removal. */
+  /** Renders the tasks panel in three groups: the records that wait for the user, then the live
+   * records, then the settles. A family of records lists as one tree, so each child sits under its
+   * parent, and the family takes the group of its most urgent member. The heading counts the
+   * families of its group. Every card opens the task board on its record. The right click of a
+   * draft cancels it or dispatches it, and the right click of a settle offers its removal. */
   private renderTasks(): void {
     this.taskList.replaceChildren();
-    const rows = this.taskRows().sort((left, right) => sortFeed(left.event, right.event));
+    const nodes = nestTaskTree(
+      this.taskRows().map(({ task, event }) => ({
+        id: task.id,
+        parentTaskId: task.parentTaskId,
+        sortTime: event.sortTime,
+        state: event.state,
+        task,
+        event,
+      })),
+      (left, right) => sortFeed(left.event, right.event),
+    );
     for (const group of TASK_GROUPS) {
-      const members = rows.filter((row) => row.event.state === group.state);
+      const members = nodes.filter((node) => node.familyState === group.state);
       if (members.length === 0) {
         continue;
       }
+      const families = members.filter((node) => node.depth === 0).length;
       const section = buildRailGroup(
         translateMessage('tasks', 'groupHeading', {
           label: translateMessage('tasks', group.labelKey),
-          count: String(members.length),
+          count: String(families),
         }),
       );
-      for (const { event, task } of members) {
-        section.append(this.buildTaskCard(event, task));
+      for (const { row, depth } of members) {
+        section.append(this.buildTaskCard(row.event, row.task, depth));
       }
       this.taskList.append(section);
     }
-    if (rows.length === 0) {
+    if (nodes.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'rail-empty';
       empty.textContent = translateMessage('tasks', 'railEmpty');
@@ -682,12 +701,18 @@ export class AppRail {
       ].filter(Boolean).join(', ') || '0 in review';
   }
 
-  /** Builds one card of the tasks panel. A draft cancels or dispatches through its right click,
-   * and a settle deletes through its own. */
-  private buildTaskCard(event: RailEvent, task: TaskRecord): HTMLElement {
-    const row = buildRailCard(cardOf(event), () => {
-      this.deps.openTaskBoard(task.id);
-    });
+  /** Builds one card of the tasks panel. A child card indents by its depth under its parent, and it
+   * names no parent again: the indent says it. A draft cancels or dispatches through its right
+   * click, and a settle deletes through its own. */
+  private buildTaskCard(event: RailEvent, task: TaskRecord, depth: number): HTMLElement {
+    const row = buildRailCard(
+      // An empty origin builds no origin text.
+      depth > 0 ? { ...cardOf(event), origin: '' } : cardOf(event),
+      () => {
+        this.deps.openTaskBoard(task.id);
+      },
+      depth,
+    );
     if (task.status === 'draft' || !taskIsLive(task.status)) {
       row.addEventListener('contextmenu', (menu) => {
         menu.preventDefault();

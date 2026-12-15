@@ -69,6 +69,7 @@ import {
   readTaskNotePayload,
   readTaskRelinkPayload,
   readTaskStringIdPayload,
+  readTaskToolPayload,
   readTaskUpdatePayload,
   readWorkerStart,
   WORKER_STORAGE_IDS,
@@ -904,6 +905,18 @@ async function serveRequest(id: number, channel: string, payload: unknown): Prom
         return;
       }
       replyValue(id, await tasks.update(call.id, call.input));
+      return;
+    }
+    case 'task.tool': {
+      // The MCP host runs the `tasks` tool here: the records and the task sessions live in the
+      // worker core.
+      const call = readTaskToolPayload(payload);
+      if (!call) {
+        replyError(id, 'The task.tool call needs the mcp principal and an arguments object.');
+        return;
+      }
+      const output = await requireEngine().hostTasksTool(call.source).run(call.args);
+      replyValue(id, output.text);
       return;
     }
     case 'task.remove': {

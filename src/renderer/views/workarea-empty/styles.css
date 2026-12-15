@@ -1,0 +1,190 @@
+/* The background of the center workspace while no view stays open: the drop zone, then the status
+   of the providers and the MCP tools. The shell sheet lays the container out (`#workarea-empty` in
+   `workspace.css`); everything inside belongs to the view. The provider pills come from the
+   settings view, and its sheet styles them. */
+
+
+/* The block centers while it fits the column. The auto margins put it at the top instead when the
+   lists outgrow the column, so the scroll of the container reaches the first row. */
+.workarea-empty {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  max-width: 100%;
+  padding: var(--pad-pane);
+}
+
+/* The drop zone: the dashed box of the background. The whole background takes the drop, and the box
+   reads as the target. */
+.workarea-drop {
+  width: 300px;
+  max-width: 100%;
+  min-height: 170px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px;
+  border: 1.5px dashed color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 14px;
+  text-align: center;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.workarea-drop-icon {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  transition: color 0.15s;
+}
+
+.workarea-drop-icon .icon {
+  width: 28px;
+  height: 28px;
+}
+
+.workarea-drop-title {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.workarea-drop-hint,
+.workarea-drop-active {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.workarea-drop-active {
+  display: none;
+  color: var(--text);
+}
+
+/* A drag that hovers the background lights the box up: the accent draws its dashed border and
+   tints its fill, and the hint turns into the call to release. */
+.workarea-empty.dragging .workarea-drop {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.workarea-empty.dragging .workarea-drop-icon {
+  color: var(--accent);
+}
+
+.workarea-empty.dragging .workarea-drop-hint {
+  display: none;
+}
+
+.workarea-empty.dragging .workarea-drop-active {
+  display: inline;
+}
+
+
+/* The status of the providers and of the MCP tools: two groups side by side while the column holds
+   them, one under the other when it does not. */
+.workarea-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 12px 32px;
+  max-width: 100%;
+}
+
+.workarea-status-group {
+  min-width: 200px;
+  max-width: 100%;
+}
+
+.workarea-status-heading {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.workarea-status-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* One status row: a state dot, the name, then the pills or the state text. The name keeps its room,
+   and the rest of the row cuts with an ellipsis. */
+.workarea-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workarea-status-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.workarea-status-row[data-tone='ok'] .workarea-status-dot {
+  background: var(--ok);
+}
+
+.workarea-status-row[data-tone='warning'] .workarea-status-dot {
+  background: var(--warning);
+}
+
+.workarea-status-row[data-tone='error'] .workarea-status-dot {
+  background: var(--error);
+}
+
+.workarea-status-name {
+  flex: none;
+  max-width: 50%;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workarea-status-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* The pills move to a new line, whole, when the row runs out of room. The state text of a tool row
+   stays on its line and cuts with an ellipsis. */
+.workarea-status-detail:has(.provider-pill) {
+  flex-wrap: wrap;
+}
+
+/* A group without a row states it in one line. */
+.workarea-status-none {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* The outcome of a drop that opened nothing. */
+.workarea-drop-note {
+  margin: 0;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--warning);
+  text-align: center;
+  overflow-wrap: anywhere;
+}

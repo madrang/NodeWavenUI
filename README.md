@@ -6,7 +6,7 @@ NodeWavenUI is an Electron app: a sandboxed renderer per window, with every Node
 
 Two MCP surfaces multiply what agents can reach:
 
-- **The MCP host** serves the same window and debug tools to external agents over HTTP. Every request carries a bearer token, and every gated action shows an approval card in the app until the user answers.
+- **The MCP host** serves the same window and debug tools to external agents over HTTP, and the `tasks` tool with them. Every request carries a bearer token. The host shows one approval card: the share of a webview page that the user did not share, before an attach. A deny rule in the permission settings refuses a call.
 - **The MCP client** connects remote MCP servers (streamable HTTP or stdio). Tools from endpoints in Native mode join the chat agent under `<label>.<tool>`, so any MCP server becomes part of the workspace.
 
 ## Highlights
@@ -22,7 +22,7 @@ Two MCP surfaces multiply what agents can reach:
 ## The three agent surfaces
 
 1. **The chat agent** (in-app). Built-ins (`evaluate`, `read`), the full window tool set (`list_windows`, `open_window`, `close_window`, `attach_session`, `detach_session`, `screenshot`, `console_entries`, `clear_console`, `navigate`, `open_devtools`), and native tools of the connected MCP endpoints.
-2. **The MCP host** (external, `--mcp-host=<port>`). The same tools over HTTP, plus harness documents served as MCP resources that teach an agent the surfaces.
+2. **The MCP host** (external, `--mcp-host=<port>`). The same window and debug tools over HTTP, and `tasks` beside them, plus harness documents served as MCP resources that teach an agent the surfaces. The command tools and the file tools stay out, because the harness of the external agent carries its own.
 3. **Child windows.** Pages the app opens and tracks, reachable through the tools above and carrying the `nodewavenMcp` page global.
 
 ## Prerequisites

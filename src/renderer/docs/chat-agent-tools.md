@@ -35,13 +35,21 @@ The agent carries the same page tools the MCP host serves: `list_pages`, `open_u
 
 # Command tools
 
-The agent carries the same command tools the MCP host serves: `run`, `process_output`, and `process_stop`. A `run` call that names no `cwd` starts in the working folder of the chat. A `run` call asks one card that parses the command into its stages: the program of each stage emphasized, the operators between stages, the redirects separated, and the expansions marked without resolving them. The raw command sits one line below, because the shell runs the command exactly as given and the parse serves display only. Evaluated code opens the DevTools of its own page with `nodewavenui.windows.openDevTools()` when the page holds the bridge: a repeated call changes nothing, and `toggleDevTools()` flips them both ways.
+The agent carries the command tools `run`, `process_output`, and `process_stop`. The MCP host serves none of them, because the harness of the external agent carries its own command tools and file tools. A `run` call that names no `cwd` starts in the working folder of the chat. A `run` call asks one card that parses the command into its stages: the program of each stage emphasized, the operators between stages, the redirects separated, and the expansions marked without resolving them. The raw command sits one line below, because the shell runs the command exactly as given and the parse serves display only. Evaluated code opens the DevTools of its own page with `nodewavenui.windows.openDevTools()` when the page holds the bridge: a repeated call changes nothing, and `toggleDevTools()` flips them both ways.
 
 `open_uri` embeds a frame of the center workspace when its `kind` is `iframe` or `webview`. An `iframe` page loads app content but never attaches. A `webview` page runs its own guest process with its own debug target. An attach on a `webview` page that is not shared asks the user to share it: the approval turns the share switch on and covers the attach of that call, and a denial fails the attach.
 
 # Tasks
 
-The `tasks` tool manages the dispatchable task records of the workspace. A task is one unit of multi-part work. A chat session runs the task, and the user reviews the result on the task board.
+The `tasks` tool manages the dispatchable task records of the workspace. One task holds one outcome. Its checklist (`goals`) holds the verifiable end results of that outcome, and its `plan` holds the steps to them. A goal is never a step, and it is never a second finding. A chat session runs the task, and the user reviews the result on the task board.
+
+A review or a request can yield several independent findings. Create one tree of records for them:
+
+1. Create one parent task. Its `description` names the scope of the whole effort. It carries no checklist. A session proves a goal through a patch or a command of its own. The goals of the children do not count for the parent.
+2. Create one child task per finding, and set `parentTaskId` to the parent id. Each child carries the brief, the checklist, and the plan of that finding alone.
+3. When one child needs the result of another child, set `blockedBy`. Leave `blockedBy` empty for independent children.
+
+A parent groups its children. It does not settle when they settle. A dispatch of the parent starts a session on the brief of the parent alone.
 
 - `name` titles the work of the chat. The title renames the tab, groups the patch events, and feeds the commit title.
 - `create` starts a draft. Its arguments are `title`, `description`, `goal`, `goals`, `plan`, `workPath`, `maxAsks`, `parentTaskId`, `blockedBy`, `category`, `priority`, and the caps `maxTokens`, `maxTurns`, `timeLimitMs`. `maxTokens` takes 40000 or more, and `maxTurns` takes 4 or more. `workPath` names the folder the session of the task works in: the path or the name of a known path, or an absolute path. `maxAsks` caps the questions of one running stretch: absent means the default of the workspace, and 0 turns asking off. `template` copies a task template. `templates` lists the templates.
@@ -49,6 +57,7 @@ The `tasks` tool manages the dispatchable task records of the workspace. A task 
 - `list` and `read` inspect the records. `list` narrows by `status` or `parentTaskId`. `read` with `part: "entries"` returns the transcript of the session of the task, with its errors and notices. `read` names the record actions the chat of the call holds, and a session that waits on a permission card.
 - `plan` replaces the steps of the plan of the task the session runs. The engine reminds a session whose plan keeps open steps after ten rounds without a change of it, and again after each ten rounds. The reminder rides the request of that round alone, as the last message.
 - `goals` replaces the checklist of a task.
+- `parent` sets the parent of a task. Pass the full id of the new parent or the short id that `list` prints, or an empty string or a null when the task sits under no parent. The session that runs the task and the chat that created the task may set it. A task cannot sit under itself or under one of its own children.
 - `prove` meets one goal of the checklist with its `proof` list. One item of the proof is a patch the session proposed (`kind: "patch"`, `id`), or a command the session ran to exit code zero (`kind: "command"`, `command`). The engine verifies each item. `complete` refuses while one goal stays open.
 - `send` delivers one message into the session of a task. A busy session queues the message.
 - `ask` puts one focused question to the operator. The task waits in `blocked` until the operator answers, and the answer arrives as the next message. While the task waits, the session offers no tool, so it can only close in text. The limit that binds is the `maxAsks` of the record, else the default of the workspace. A session that spent its limit hears that the ask changed nothing, and the task runs on.

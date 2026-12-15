@@ -10,6 +10,7 @@ import { app, BrowserWindow, type WebContents } from 'electron';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { frameTokenOf } from '../shared/frame-token.js';
+import { WINDOW_SHARE_ACTION } from '../shared/permissions.js';
 import { callWorkspace, pushWorkspace, setWorkspaceContents } from './workspace-link.js';
 import { coreRequest } from './worker-service.js';
 
@@ -516,9 +517,10 @@ class SessionService {
       await this.waitForGuest(record);
     }
     if (record.kind === 'webview' && !record.shared) {
-      // A frame that is not shared asks the user instead of denying: the approval shares it, and
-      // the same approval covers the attach of this caller, so one request never prompts twice.
-      await requirePermission(caller, 'share', record.url);
+      // A frame that is not shared asks the user instead of denying, whatever principal attaches:
+      // the approval shares it, and the same approval covers the attach of this caller, so one
+      // request never prompts twice.
+      await requirePermission(caller, WINDOW_SHARE_ACTION, record.url);
       this.setFrameShared(record.id, true);
       pushWorkspace('frames.command', { id: record.id, command: 'share', shared: true });
       caller = { ...caller, preauthorized: true };

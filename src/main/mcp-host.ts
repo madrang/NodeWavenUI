@@ -8,9 +8,11 @@ import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { asRecord } from '../shared/records.js';
 import { BodyLimitError, readRequestBody } from '../shared/http-body.js';
+import { hostServesTool } from '../shared/command-tool.js';
 import { WINDOW_TOOL_DEFINITIONS } from '../shared/window-tools.js';
 import { createCommandTools } from './command-service.js';
 import { sessions, type WindowCaller } from './session-service.js';
+import { createTaskTools } from './task-tool-service.js';
 import { callWorkspace, pushWorkspace } from './workspace-link.js';
 
 /** Every tool of the host acts as this principal. */
@@ -117,7 +119,8 @@ function textResult(text: string): McpToolResult {
   return { content: [{ type: 'text', text }] };
 }
 
-/** Builds the window tools both surfaces serve: this host and the chat agent registry. */
+/** Builds the tools both surfaces reach: the MCP host serves the ones `hostServesTool` names, and
+ * the chat agent runs all of them through `runChatAgentTool`. */
 export function createTools(): McpToolDescriptor[] {
   const handlers: Record<string, (args: Record<string, unknown>, caller: WindowCaller) => Promise<McpToolResult>> = {
     list_pages: async () => textResult(JSON.stringify(sessions.listChildren(), null, 2)),
@@ -187,8 +190,9 @@ export function createTools(): McpToolDescriptor[] {
       [{ name: definition.name, description: definition.description, inputSchema: definition.inputSchema, handler }] :
       [];
   });
-  // The command tools join the same list, so the host and the chat agent serve one surface set.
-  return [...tools, ...createCommandTools()];
+  // The command tools and the tasks tool join the list. The host leaves the command tools out,
+  // because the harness of the external agent carries its own.
+  return [...tools, ...createCommandTools(), ...createTaskTools()];
 }
 
 /** Renders one tool result into one summary line for the session tab. */
@@ -311,7 +315,7 @@ export async function startMcpHost(config: McpHostConfig): Promise<McpHostHandle
   if (token !== stored) {
     await callWorkspace('mcp.token.save', token);
   }
-  const tools = createTools();
+  const tools = createTools().filter((tool) => hostServesTool(tool.name));
   const registry = createSessionRegistry(MCP_HOST_SESSION_LIMIT);
   const server = http.createServer((request, response) => {
     void handleMcpRequest(request, response, tools, token, registry);

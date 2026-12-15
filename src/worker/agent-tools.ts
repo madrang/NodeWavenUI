@@ -1,7 +1,8 @@
 /**
  * The tools of the chat agent, built by the worker core. The registry joins the built-in `read`
- * tool with the file tools and the task tool, with the window and command tools the main process
- * serves, and with the native tools of the connected MCP endpoints, named `<sanitized-label>.<tool>`.
+ * tool with the file tools and the task tool, with the window tools the MCP host serves and the
+ * command tools the host leaves out, and with the native tools of the connected MCP endpoints,
+ * named `<sanitized-label>.<tool>`.
  * Every window tool runs in the main process with the `agent` principal, so the same permission
  * cards and rules govern it: the engine calls main for them, the way the phone calls the worker.
  */
@@ -429,7 +430,8 @@ export function availableAgentTools(deps: AgentToolDeps): readonly AgentTool[] {
   if (deps.tasks) {
     tools.push(createTasksTool(deps.tasks));
   }
-  // The chat agent carries the same window and command tools the MCP host serves, acting as the agent principal.
+  // The chat agent carries the same window tools the MCP host serves, and the command tools the
+  // host leaves out, acting as the agent principal.
   for (const definition of [...WINDOW_TOOL_DEFINITIONS, ...COMMAND_TOOL_DEFINITIONS]) {
     // A run call that names no cwd starts in the working folder of the chat.
     const defaultCwd = definition.name === 'run' ? deps.workPath : undefined;

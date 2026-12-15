@@ -35,6 +35,7 @@ import { forceCloseWindow, onWindowEvent, resizeWindowResizable } from './window
 import { writeWorkspaceMarker } from './workspace-files.js';
 import { mountChatView } from './views/chat/view.js';
 import { mountSettingsView } from './views/settings/view.js';
+import { mountWorkareaEmptyView } from './views/workarea-empty/view.js';
 
 /** The size the workspace window takes when no stored geometry restores. */
 const MAIN_WINDOW_SIZE = { width: 760, height: 680 } as const;
@@ -255,7 +256,7 @@ window.addEventListener('unhandledrejection', (event) => {
 async function boot(): Promise<void> {
   await initializeTheme();
   initLanguage(localStorage.getItem(LANGUAGE_MIRROR_KEY));
-  await Promise.all([mountSettingsView(), mountChatView()]);
+  await Promise.all([mountSettingsView(), mountChatView(), mountWorkareaEmptyView()]);
   localizeHTML(document.documentElement);
   mountIcons(document.documentElement);
   const bridge = readBridge();

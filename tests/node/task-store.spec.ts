@@ -707,6 +707,28 @@ describe('the task store', () => {
     expect(reloaded.get(task.id)?.title).to.equal('Settled words');
   });
 
+  it('sets the parent of a record by its id or its start, clears it, and refuses a parent that names no record or closes a loop', async () => {
+    const make = (title: string) =>
+      store.create({ title, description: '', goal: '', origin: 'user', originChatId: null, parentTaskId: null, blockedBy: [] });
+    const [root, child, other] = await Promise.all([make('Root'), make('Child'), make('Other')]);
+    // The start of an id names the parent, and the record keeps the full id.
+    expect((await store.update(child!.id, { parentTaskId: root!.id.slice(0, 8) }))?.parentTaskId).to.equal(root!.id);
+    // An absent field keeps the link.
+    expect((await store.update(child!.id, { description: 'Brief.' }))?.parentTaskId).to.equal(root!.id);
+    // The parent is never the record itself, nor a record that sits under it.
+    expect(await store.update(root!.id, { parentTaskId: root!.id })).to.equal(null);
+    expect(await store.update(root!.id, { parentTaskId: child!.id })).to.equal(null);
+    expect(store.get(root!.id)?.parentTaskId).to.equal(null);
+    // A parent that names no record refuses the whole call, so the other fields of the call change nothing.
+    expect(await store.update(child!.id, { parentTaskId: 'no-such-parent', description: 'Changed.' })).to.equal(null);
+    expect(store.get(child!.id)).to.include({ parentTaskId: root!.id, description: 'Brief.' });
+    // A null clears the link, and so does an empty text.
+    expect((await store.update(other!.id, { parentTaskId: root!.id }))?.parentTaskId).to.equal(root!.id);
+    expect((await store.update(other!.id, { parentTaskId: null }))?.parentTaskId).to.equal(null);
+    expect((await store.update(other!.id, { parentTaskId: root!.id }))?.parentTaskId).to.equal(root!.id);
+    expect((await store.update(other!.id, { parentTaskId: '' }))?.parentTaskId).to.equal(null);
+  });
+
   it('reopens a settled record to a draft and clears the settle fields', async () => {
     const task = (await store.create({
       title: 'Second wind',
