@@ -484,6 +484,14 @@ describe('the read tool', () => {
       expect(error).to.include('is not valid');
     });
 
+    it('refuses a cursor whose row was changed', async () => {
+      const { cursor } = splitPage((await tool.run({ action: 'read', path: 'long.txt' })).text);
+      const [row, print] = (cursor ?? '').split('.');
+      const edited = `${Number(row) + 1}.${print}`;
+      const error = await errorOf(() => tool.run({ action: 'read', path: 'long.txt', cursor: edited }));
+      expect(error).to.include('belongs to another call or is damaged');
+    });
+
     /** The text of one line of the long file. */
     const lineOf = (index: number): string => `${String(index).padStart(4, '0')} abcdefgh`;
 

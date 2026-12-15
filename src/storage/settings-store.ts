@@ -42,6 +42,7 @@ const REMOTE_SERVER_KEY = 'remote-server';
 const REMOTE_TOKEN_KEY = 'remote-token';
 const REMOTE_AUTH_KEY = 'remote-auth';
 const CLOSE_BEHAVIOR_KEY = 'close-behavior';
+const CARD_WRAP_KEY = 'card-wrap';
 const MINIMUM_MCP_TOKEN_LENGTH = 16;
 const MAXIMUM_MCP_TOKEN_LENGTH = 256;
 
@@ -699,5 +700,37 @@ export class WorkspaceSettingsStore {
    */
   async saveCloseBehavior(behavior: 'quit' | 'tray'): Promise<void> {
     await this.backend.set(CLOSE_BEHAVIOR_KEY, behavior);
+  }
+
+  /**
+   * Reads the wrap setting of the workspace: true when the card of a permission request breaks a
+   * long line inside its row, false when each line stays on one row and the card pans sideways.
+   * Wrap is the default. A missing or damaged record reads as wrap.
+   *
+   * @returns True when the cards wrap their long lines.
+   * @throws StorageError when the store fails.
+   */
+  async loadCardWrap(): Promise<boolean> {
+    const raw = await this.backend.get(CARD_WRAP_KEY);
+    if (!raw) {
+      return true;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === 'boolean' ? parsed : true;
+    } catch {
+      console.warn('[NodeWavenUI] the stored wrap setting is damaged and ignored. The cards wrap long lines.');
+      return true;
+    }
+  }
+
+  /**
+   * Writes the wrap setting of the workspace.
+   *
+   * @param wrap True when the cards wrap their long lines.
+   * @throws StorageError when the store fails.
+   */
+  async saveCardWrap(wrap: boolean): Promise<void> {
+    await this.backend.set(CARD_WRAP_KEY, JSON.stringify(wrap));
   }
 }

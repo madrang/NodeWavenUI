@@ -22,7 +22,7 @@ import { matchPathRule, type PathRule } from '../shared/permissions.js';
 import { isWorkspaceConfigPath } from '../shared/workspace.js';
 import { applyPatch } from 'diff';
 import { joinPath, listDirectoryNames, readTextFile, realPath, statPath } from './node-file-system.js';
-import { decodeCursor, nextCursorLine, pageOf, type ReadCursor, type ReadCursorCall, type ReadPage } from './read-cursor.js';
+import { cursorPrint, decodeCursor, nextCursorLine, pageOf, type ReadCursor, type ReadCursorCall, type ReadPage } from './read-cursor.js';
 import { matchesGlob } from '../shared/glob.js';
 
 /** The patch store surface the file tools need: the store of the worker core. */
@@ -380,10 +380,11 @@ async function virtualTextOf(deps: FileToolDeps, path: string): Promise<string> 
 
 /**
  * Reads the cursor argument of one read call. The cursor of a page belongs to the call that
- * produced it, so a cursor of another action, path, pattern, or line range refuses.
+ * produced it: its print covers the action, the path, the glob, the line range, and the row, so a
+ * cursor of another call, or a damaged one, refuses.
  *
  * @param args The arguments of the call.
- * @param call The action and the path of the call, with the fields its cursor carries.
+ * @param call The action and the path of the call, with the fields its cursor binds.
  * @returns The cursor, or null when the call carries none.
  */
 function cursorOf(args: Record<string, unknown>, call: ReadCursorCall): ReadCursor | null {
@@ -391,15 +392,15 @@ function cursorOf(args: Record<string, unknown>, call: ReadCursorCall): ReadCurs
   if (typeof text !== 'string' || text.length === 0) {
     return null;
   }
-  const cursor = decodeCursor(text);
-  if (!cursor) {
+  const decoded = decodeCursor(text);
+  if (!decoded) {
     throw new Error('The cursor is not valid. Read again without it.');
   }
-  if (
-    cursor.action !== call.action || cursor.path !== call.path || cursor.pattern !== call.pattern ||
-    cursor.startLine !== call.startLine || cursor.endLine !== call.endLine
-  ) {
-    throw new Error('The cursor belongs to another call. Pass it with the same action, path, pattern, and range, or read again without it.');
+  const cursor: ReadCursor = { ...call, row: decoded.row };
+  if (decoded.print !== cursorPrint(cursor)) {
+    throw new Error(
+      'The cursor belongs to another call or is damaged. Pass it with the same action, path, pattern, and range, or read again without it.',
+    );
   }
   return cursor;
 }
@@ -482,7 +483,7 @@ export async function runFileLines(deps: FileToolDeps, path: string, args: Recor
   }
   checkLineAddress(path, 'startLine', start, count);
   const rows = numberedLines(lines, start, Math.min(end, count));
-  // The cursor of a page carries the range the page cuts, so it continues that range alone.
+  // The cursor of a page binds the range the page cuts, so it continues that range alone.
   const resume: ReadCursorCall = { action: 'lines', path, startLine: start, endLine: end };
   return endPage(pageOf(rows, resume, cursorOf(args, resume)));
 }
@@ -492,7 +493,7 @@ export async function runFileLines(deps: FileToolDeps, path: string, args: Recor
  * else the first match of the search text, else the first line. A search text that sits nowhere
  * centers the window on the first line, and the answer says so before its rows. The span clamps to
  * the file, and a center past the last line refuses: the address is stale. The cursor of a page
- * carries the lines of the window, so it continues that window alone.
+ * binds the lines of the window, so it continues that window alone.
  */
 export async function runFileWindow(deps: FileToolDeps, path: string, args: Record<string, unknown>): Promise<string> {
   await checkFileForRead(deps, path);

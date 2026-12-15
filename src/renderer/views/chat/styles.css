@@ -481,15 +481,32 @@ permission-request {
   background: var(--field);
 }
 
+/* The card follows the wrap setting of the workspace: the body carries `card-no-wrap` while the
+   wrap is off. With the wrap on, a path that runs past its row breaks inside the row, the way a
+   token of a command does, so a long file name keeps the card and the message area whole. With the
+   wrap off, the line and the detail stay on one row each and the card pans sideways, so the scroll
+   stays inside the card and the message area keeps its width. */
 .permission-request-line {
   margin: 0 0 2px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .permission-request-detail {
   margin: 0 0 8px;
   color: var(--muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+body.card-no-wrap permission-request {
+  overflow-x: auto;
+}
+
+body.card-no-wrap .permission-request-line,
+body.card-no-wrap .permission-request-detail {
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 /* The parsed command of a run card: one row per stage, the operator between stages, and the raw
@@ -535,6 +552,27 @@ permission-request {
 .permission-command-stage > span {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* With the wrap off, a stage is one row and the block pans sideways. A token keeps its width, so
+   the row runs past the block and never over the next token. */
+body.card-no-wrap .permission-request-command {
+  overflow-x: auto;
+}
+
+body.card-no-wrap .permission-command-stage {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+body.card-no-wrap .permission-command-stage > span {
+  flex-shrink: 0;
+  overflow-wrap: normal;
+}
+
+body.card-no-wrap .permission-command-raw {
+  white-space: pre;
+  word-break: normal;
 }
 
 .permission-command-operator {

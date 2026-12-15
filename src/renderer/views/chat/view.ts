@@ -13,6 +13,17 @@ import { localizeHTML } from '../../locale/index.js';
 import { adoptStyles, loadTemplate } from '../../ui/template.js';
 
 /**
+ * Applies the wrap setting of the workspace to the document. With the wrap off, the body carries
+ * `card-no-wrap`: the card of a permission request keeps each long line on one row and pans
+ * sideways, instead of breaking the line inside its row.
+ *
+ * @param wrap True when the cards break a long line inside its row.
+ */
+export function applyCardWrap(wrap: boolean): void {
+  document.body.classList.toggle('card-no-wrap', !wrap);
+}
+
+/**
  * Mounts the chat view into the chat column of the workspace shell.
  *
  * @throws Error when an asset fails to load.

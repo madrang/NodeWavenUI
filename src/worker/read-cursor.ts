@@ -1,11 +1,17 @@
 /**
  * The pages of the read tool, after the pagination of the MCP standard (revision 2026-07-28): the
  * cursor is an opaque string, the tool sets the size of a page, and an answer with no cursor ends
- * the read. A page holds whole rows up to a budget of characters.
+ * the read. A page holds whole rows up to a budget of characters. The string of a cursor holds the
+ * row of the next page and a short print of its call, so a model copies it whole.
  */
+
+import { createHash } from 'node:crypto';
 
 /** The characters one page holds at most. */
 export const READ_PAGE_CHARS = 50000;
+
+/** The hexadecimal digits of the print of a cursor. */
+export const CURSOR_PRINT_DIGITS = 8;
 
 /** What one cursor carries: the call it continues, and the row of that call its page stopped at. */
 export interface ReadCursor {
@@ -32,49 +38,54 @@ export interface ReadPage {
   readonly next: ReadCursor | null;
 }
 
-/** True when a value is a record. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object';
+/** What the string of one cursor carries: the row of the next page, and the print that binds the
+ * row to its call. */
+export interface DecodedCursor {
+  readonly row: number;
+  readonly print: string;
+}
+
+/** The string of one cursor: the digits of the row, a dot, and the print. */
+const CURSOR_TEXT = new RegExp(`^(\\d{1,16})\\.([0-9a-f]{${CURSOR_PRINT_DIGITS}})$`, 'i');
+
+/** The quotes, the backticks, and the period that a model can keep around a cursor it copies out
+ * of the sentence that prints it. A cursor starts with a digit and ends with a hexadecimal digit,
+ * so the strip leaves a cursor whole. */
+const CURSOR_WRAP = /^["'`]+|["'`.]+$/g;
+
+/** The print of one cursor: a short digest of its call and of its row. The string of a cursor holds
+ * the print in place of the call, so the string stays short enough for a model to copy whole, and
+ * the cursor of another call, or with another row, reads as another print. */
+export function cursorPrint(cursor: ReadCursor): string {
+  const fields = JSON.stringify([
+    cursor.action,
+    cursor.path,
+    cursor.pattern ?? null,
+    cursor.startLine ?? null,
+    cursor.endLine ?? null,
+    cursor.row,
+  ]);
+  return createHash('sha256').update(fields, 'utf-8').digest('hex').slice(0, CURSOR_PRINT_DIGITS);
 }
 
 /** Writes one cursor as the opaque string a call passes back. */
 export function encodeCursor(cursor: ReadCursor): string {
-  return Buffer.from(JSON.stringify(cursor), 'utf-8').toString('base64url');
+  return `${cursor.row}.${cursorPrint(cursor)}`;
 }
 
 /**
  * Reads one cursor string.
  *
  * @param text The cursor argument of a call.
- * @returns The cursor, or null when the string is no cursor of this tool.
+ * @returns The row and the print the string carries, or null when the string is no cursor of this tool.
  */
-export function decodeCursor(text: string): ReadCursor | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(Buffer.from(text, 'base64url').toString('utf-8'));
-  } catch {
+export function decodeCursor(text: string): DecodedCursor | null {
+  const match = CURSOR_TEXT.exec(text.replace(/\s+/g, '').replace(CURSOR_WRAP, ''));
+  if (!match) {
     return null;
   }
-  if (
-    !isRecord(value) || typeof value['action'] !== 'string' || typeof value['path'] !== 'string' ||
-    typeof value['row'] !== 'number' || !Number.isInteger(value['row']) || value['row'] < 0 ||
-    (Object.hasOwn(value, 'pattern') && typeof value['pattern'] !== 'string') ||
-    (Object.hasOwn(value, 'startLine') && typeof value['startLine'] !== 'number') ||
-    (Object.hasOwn(value, 'endLine') && typeof value['endLine'] !== 'number')
-  ) {
-    return null;
-  }
-  const pattern = value['pattern'];
-  const startLine = value['startLine'];
-  const endLine = value['endLine'];
-  return {
-    action: value['action'],
-    path: value['path'],
-    row: value['row'],
-    ...(typeof pattern === 'string' ? { pattern } : {}),
-    ...(typeof startLine === 'number' ? { startLine } : {}),
-    ...(typeof endLine === 'number' ? { endLine } : {}),
-  };
+  const row = Number(match[1]);
+  return Number.isSafeInteger(row) ? { row, print: (match[2] ?? '').toLowerCase() } : null;
 }
 
 /**

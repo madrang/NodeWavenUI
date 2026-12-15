@@ -293,6 +293,7 @@ export const EN = {
       close: 'Close button',
       closeQuit: 'Quits the app',
       closeTray: 'Keeps running in the tray',
+      cardWrap: 'Wrap long lines in permission cards',
       language: 'Language',
       frameStatus: 'The window frame applies the next time the workspace window opens.',
       languageStatus: 'The language applies the next time the workspace window opens.',

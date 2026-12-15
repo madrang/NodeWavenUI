@@ -294,6 +294,7 @@ export const FR: typeof EN = {
       close: 'Bouton de fermeture',
       closeQuit: 'Quitte l’application',
       closeTray: 'Continue dans la zone de notification',
+      cardWrap: 'Replier les lignes longues dans les cartes de permission',
       language: 'Langue',
       frameStatus: 'Le cadre de la fenêtre s’applique à la prochaine ouverture de la fenêtre de l’espace de travail.',
       languageStatus: 'La langue s’applique à la prochaine ouverture de la fenêtre de l’espace de travail.',

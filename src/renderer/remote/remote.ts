@@ -590,8 +590,8 @@ function setConnection(state: ConnectionState, message?: string): void {
 
 /** The client options of the remote page, stored in the local storage of the browser. */
 interface RemoteClientOptions {
-  /** True to wrap long lines in the file viewer and in the command of a run card. False shows one
-   * line as one row with a horizontal scroll. */
+  /** True to wrap long lines in the file viewer and in the permission cards. False shows one line
+   * as one row with a horizontal scroll. */
   fileWrap: boolean;
 }
 

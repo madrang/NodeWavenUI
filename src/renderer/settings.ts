@@ -53,6 +53,7 @@ import {
   type SharedStorageEntry,
 } from '../storage/share-registry.js';
 import { applyTheme, resolveThemeId, THEMES } from './theme.js';
+import { applyCardWrap } from './views/chat/view.js';
 import { FRAME_MODES, resolveFrameMode } from './frame-mode.js';
 import { currentLanguage, LANGUAGES, LANGUAGE_MIRROR_KEY, translateMessage } from './locale/index.js';
 import { log } from './logger.js';
@@ -334,6 +335,7 @@ export class SettingsView {
     await this.initializeThemeControls();
     await this.initializeFrameControls();
     await this.initializeLanguageControls();
+    await this.initializeWrapControl();
     await this.initializeAgentTurnControls();
     this.initializeMcpHostSection();
     this.initializeMcpEndpointsSection();
@@ -1416,6 +1418,28 @@ export class SettingsView {
       this.store.saveLanguagePreference(languageSelect.value).catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         log.settings.warning(`the language choice could not be saved: ${message}`);
+      });
+    });
+  }
+
+  /** Loads the wrap setting of the workspace and wires its checkbox: the permission cards break a
+   *  long line inside its row while the wrap is on, and the body carries `card-no-wrap` while it is off. */
+  private async initializeWrapControl(): Promise<void> {
+    let wrap = true;
+    try {
+      wrap = await this.store.loadCardWrap();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.settings.warning(`the stored wrap setting could not be read, the cards wrap: ${message}`);
+    }
+    const wrapField = requireElement<HTMLInputElement>('#card-wrap');
+    wrapField.checked = wrap;
+    applyCardWrap(wrap);
+    wrapField.addEventListener('change', () => {
+      applyCardWrap(wrapField.checked);
+      this.store.saveCardWrap(wrapField.checked).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log.settings.warning(`the wrap setting could not be saved: ${message}`);
       });
     });
   }

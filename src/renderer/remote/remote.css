@@ -1385,15 +1385,31 @@ permission-request {
   background: var(--field);
 }
 
+/* The line and the detail of a card follow the wrap choice of the page, like the file viewer and
+   the command of a run card. With the wrap on, a path that runs past its row breaks inside the
+   row, so a long file name keeps the card and the message area whole. With the wrap off, each
+   stays on one row and the card pans sideways, so the scroll stays inside the card. */
 .permission-request-line {
   margin: 0 0 2px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .permission-request-detail {
   margin: 0 0 8px;
   color: var(--muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+body.file-no-wrap permission-request {
+  overflow-x: auto;
+}
+
+body.file-no-wrap .permission-request-line,
+body.file-no-wrap .permission-request-detail {
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 /* The parsed command of a run card: one row per stage, the operator between stages, and the raw
@@ -1449,7 +1465,10 @@ body.file-no-wrap .permission-command-stage {
   white-space: nowrap;
 }
 
+/* A token keeps its width, so the row runs past the block and the block pans: a token that shrinks
+   would run over the next one. */
 body.file-no-wrap .permission-command-stage > span {
+  flex-shrink: 0;
   overflow-wrap: normal;
 }
 
